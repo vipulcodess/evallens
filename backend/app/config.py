@@ -1,0 +1,28 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings for the EvalLens backend service."""
+
+    app_name: str = "EvalLens API"
+    app_version: str = "0.1.0"
+    environment: str = "development"
+    cors_origins: list[str] = ["http://localhost:3000"]
+    openrouter_api_key: str = ""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_prefix="EVALLENS_",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()

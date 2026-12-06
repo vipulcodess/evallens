@@ -1,7 +1,7 @@
 # EvalLens Roadmap (Weeks 3–5)
 
 ## Week 3: Ingestion & Hybrid RAG Pipeline
-- [ ] **Day 17:** Initialize FastAPI backend + Next.js frontend structure with lint, typecheck, and pytest/vitest setup.
+- [x] **Day 17:** Initialize FastAPI backend + Next.js frontend structure with lint, typecheck, and pytest/vitest setup.
 - [ ] **Day 18:** Build document ingestion service (PDF, Markdown, TXT) with overlapping semantic chunking and metadata extraction.
 - [ ] **Day 19:** Implement hybrid search combining dense vector embeddings and BM25 lexical scoring with Reciprocal Rank Fusion (RRF).
 - [ ] **Day 20:** Add reranking layer and retrieval unit tests on a sample corpus.

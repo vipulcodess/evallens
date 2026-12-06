@@ -2,10 +2,17 @@ node_modules/
 .next/
 dist/
 build/
+coverage/
 __pycache__/
 .venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 *.pyc
+*.egg-info/
 .env
 .env.local
 .wrangler/
 .DS_Store
+*.tsbuildinfo
+next-env.d.ts
