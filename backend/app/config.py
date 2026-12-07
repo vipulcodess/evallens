@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     environment: str = "development"
     cors_origins: list[str] = ["http://localhost:3000"]
     openrouter_api_key: str = ""
+    max_upload_bytes: int = 10 * 1024 * 1024
+    default_chunk_size: int = 800
+    default_chunk_overlap: int = 150
 
     model_config = SettingsConfigDict(
         env_file=".env",

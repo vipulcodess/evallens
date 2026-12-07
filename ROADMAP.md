@@ -2,7 +2,7 @@
 
 ## Week 3: Ingestion & Hybrid RAG Pipeline
 - [x] **Day 17:** Initialize FastAPI backend + Next.js frontend structure with lint, typecheck, and pytest/vitest setup.
-- [ ] **Day 18:** Build document ingestion service (PDF, Markdown, TXT) with overlapping semantic chunking and metadata extraction.
+- [x] **Day 18:** Build document ingestion service (PDF, Markdown, TXT) with overlapping semantic chunking and metadata extraction.
 - [ ] **Day 19:** Implement hybrid search combining dense vector embeddings and BM25 lexical scoring with Reciprocal Rank Fusion (RRF).
 - [ ] **Day 20:** Add reranking layer and retrieval unit tests on a sample corpus.
 - [ ] **Day 21:** Build citation-grounded SSE `/api/query` endpoint returning inline `[1]`, `[2]` chunk references.
