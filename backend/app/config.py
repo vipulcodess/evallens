@@ -13,6 +13,11 @@ class Settings(BaseSettings):
     environment: str = "development"
     cors_origins: list[str] = ["http://localhost:3000"]
     openrouter_api_key: str = ""
+    embedding_provider: str = "local"
+    embedding_model: str = "openai/text-embedding-3-small"
+    embedding_base_url: str = "https://openrouter.ai/api/v1"
+    embedding_dimensions: int = 256
+    rrf_k: int = 60
     max_upload_bytes: int = 10 * 1024 * 1024
     default_chunk_size: int = 800
     default_chunk_overlap: int = 150

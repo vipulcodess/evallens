@@ -1,0 +1,60 @@
+"""Hybrid search API endpoint combining dense vectors, BM25, and RRF."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+
+from app.config import Settings, get_settings
+from app.models.search import HybridSearchRequest, HybridSearchResponse
+from app.routers.documents import get_document_store
+from app.services.embeddings import EmbeddingError, build_embedding_provider
+from app.services.hybrid_search import HybridSearchService
+from app.services.store import DocumentStore
+
+router = APIRouter(prefix="/api/search", tags=["search"])
+
+
+def get_hybrid_search_service(
+    request: Request,
+    store: Annotated[DocumentStore, Depends(get_document_store)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> HybridSearchService:
+    """Resolve or lazily initialize the application-scoped HybridSearchService."""
+    service = getattr(request.app.state, "hybrid_search_service", None)
+    if not isinstance(service, HybridSearchService):
+        embedder = build_embedding_provider(settings)
+        service = HybridSearchService(
+            store=store,
+            embedder=embedder,
+            default_rrf_k=settings.rrf_k,
+        )
+        request.app.state.hybrid_search_service = service
+    return service
+
+
+@router.post("", response_model=HybridSearchResponse)
+async def hybrid_search(
+    payload: HybridSearchRequest,
+    service: Annotated[HybridSearchService, Depends(get_hybrid_search_service)],
+) -> HybridSearchResponse:
+    """Search ingested document chunks using hybrid dense + BM25 retrieval and RRF."""
+    try:
+        return await service.search(
+            payload.query,
+            corpus_id=payload.corpus_id,
+            top_k=payload.top_k,
+            candidate_k=payload.candidate_k,
+            rrf_k=payload.rrf_k,
+            dense_weight=payload.dense_weight,
+            bm25_weight=payload.bm25_weight,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except EmbeddingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
