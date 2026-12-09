@@ -9,6 +9,7 @@ from app.routers.health import router as health_router
 from app.routers.search import router as search_router
 from app.services.embeddings import build_embedding_provider
 from app.services.hybrid_search import HybridSearchService
+from app.services.reranker import build_reranker_provider
 from app.services.store import DocumentStore
 
 
@@ -23,11 +24,14 @@ def create_app() -> FastAPI:
     )
     store = DocumentStore()
     embedder = build_embedding_provider(settings)
+    reranker = build_reranker_provider(settings)
     app.state.document_store = store
     app.state.embedding_provider = embedder
+    app.state.reranker_provider = reranker
     app.state.hybrid_search_service = HybridSearchService(
         store=store,
         embedder=embedder,
+        reranker=reranker,
         default_rrf_k=settings.rrf_k,
     )
 

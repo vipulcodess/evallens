@@ -15,6 +15,8 @@ class HybridSearchRequest(BaseModel):
     rrf_k: int | None = Field(default=None, ge=1, le=1000)
     dense_weight: float = Field(default=1.0, ge=0.0, le=10.0)
     bm25_weight: float = Field(default=1.0, ge=0.0, le=10.0)
+    rerank: bool = True
+    rerank_top_n: int | None = Field(default=None, ge=1, le=200)
 
     @model_validator(mode="after")
     def validate_query_and_weights(self) -> "HybridSearchRequest":
@@ -37,6 +39,8 @@ class SearchHit(BaseModel):
     content: str
     metadata: ChunkMetadata
     rrf_score: float = Field(ge=0.0)
+    rerank_score: float | None = None
+    pre_rerank_rank: int | None = Field(default=None, ge=1)
     dense_score: float | None = None
     dense_rank: int | None = Field(default=None, ge=1)
     bm25_score: float | None = None
@@ -51,4 +55,6 @@ class HybridSearchResponse(BaseModel):
     corpus_id: str | None = None
     total_candidates: int = Field(ge=0)
     rrf_k: int = Field(ge=1)
+    reranked: bool = False
+    reranker_model: str | None = None
     results: list[SearchHit] = Field(default_factory=list)

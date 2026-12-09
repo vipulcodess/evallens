@@ -9,6 +9,7 @@ from app.models.search import HybridSearchRequest, HybridSearchResponse
 from app.routers.documents import get_document_store
 from app.services.embeddings import EmbeddingError, build_embedding_provider
 from app.services.hybrid_search import HybridSearchService
+from app.services.reranker import RerankError, build_reranker_provider
 from app.services.store import DocumentStore
 
 router = APIRouter(prefix="/api/search", tags=["search"])
@@ -23,9 +24,11 @@ def get_hybrid_search_service(
     service = getattr(request.app.state, "hybrid_search_service", None)
     if not isinstance(service, HybridSearchService):
         embedder = build_embedding_provider(settings)
+        reranker = build_reranker_provider(settings)
         service = HybridSearchService(
             store=store,
             embedder=embedder,
+            reranker=reranker,
             default_rrf_k=settings.rrf_k,
         )
         request.app.state.hybrid_search_service = service
@@ -47,13 +50,15 @@ async def hybrid_search(
             rrf_k=payload.rrf_k,
             dense_weight=payload.dense_weight,
             bm25_weight=payload.bm25_weight,
+            rerank=payload.rerank,
+            rerank_top_n=payload.rerank_top_n,
         )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
-    except EmbeddingError as exc:
+    except (EmbeddingError, RerankError) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),

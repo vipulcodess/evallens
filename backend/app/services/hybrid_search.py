@@ -9,6 +9,7 @@ from app.models.document import DocumentChunk
 from app.models.search import HybridSearchResponse, SearchHit
 from app.services.bm25 import BM25Hit, BM25Index
 from app.services.embeddings import EmbeddingProvider, cosine_similarity
+from app.services.reranker import RerankCandidate, RerankerProvider
 from app.services.store import DocumentStore
 
 
@@ -102,12 +103,14 @@ class HybridSearchService:
         store: DocumentStore,
         embedder: EmbeddingProvider,
         *,
+        reranker: RerankerProvider | None = None,
         default_rrf_k: int = 60,
         bm25_k1: float = 1.5,
         bm25_b: float = 0.75,
     ) -> None:
         self._store = store
         self._embedder = embedder
+        self._reranker = reranker
         self._default_rrf_k = default_rrf_k
         self._bm25_k1 = bm25_k1
         self._bm25_b = bm25_b
@@ -191,8 +194,10 @@ class HybridSearchService:
         rrf_k: int | None = None,
         dense_weight: float = 1.0,
         bm25_weight: float = 1.0,
+        rerank: bool = True,
+        rerank_top_n: int | None = None,
     ) -> HybridSearchResponse:
-        """Execute hybrid dense + BM25 search with Reciprocal Rank Fusion."""
+        """Execute hybrid dense + BM25 search with RRF and optional reranking."""
         clean_query = query.strip()
         if not clean_query:
             raise ValueError("query must not be blank.")
@@ -200,6 +205,8 @@ class HybridSearchService:
             raise ValueError("top_k must be >= 1.")
         if candidate_k < 1:
             raise ValueError("candidate_k must be >= 1.")
+        if rerank_top_n is not None and rerank_top_n < 1:
+            raise ValueError("rerank_top_n must be >= 1.")
 
         resolved_rrf_k = rrf_k if rrf_k is not None else self._default_rrf_k
         chunks = self._store.get_chunks(corpus_id=corpus_id)
@@ -209,6 +216,8 @@ class HybridSearchService:
                 corpus_id=corpus_id,
                 total_candidates=0,
                 rrf_k=resolved_rrf_k,
+                reranked=False,
+                reranker_model=None,
                 results=[],
             )
 
@@ -234,6 +243,58 @@ class HybridSearchService:
 
         chunk_by_id = {chunk.id: chunk for chunk in chunks}
         hits: list[SearchHit] = []
+
+        if self._reranker is not None and rerank and fused:
+            pool_limit = max(rerank_top_n or effective_candidate_k, top_k)
+            candidate_slice = fused[:pool_limit]
+            fused_by_id = {item.chunk_id: item for item in candidate_slice}
+            pre_rank_by_id = {
+                item.chunk_id: idx for idx, item in enumerate(candidate_slice, start=1)
+            }
+            rerank_inputs = [
+                RerankCandidate(
+                    chunk_id=item.chunk_id,
+                    content=chunk_by_id[item.chunk_id].content,
+                    section_heading=chunk_by_id[item.chunk_id].metadata.section_heading,
+                    title=chunk_by_id[item.chunk_id].metadata.title,
+                )
+                for item in candidate_slice
+            ]
+            reranked_results = await self._reranker.rerank(
+                clean_query,
+                rerank_inputs,
+                top_k=top_k,
+            )
+            for rank, reranked_item in enumerate(reranked_results[:top_k], start=1):
+                fused_item = fused_by_id[reranked_item.chunk_id]
+                chunk = chunk_by_id[reranked_item.chunk_id]
+                hits.append(
+                    SearchHit(
+                        rank=rank,
+                        chunk_id=chunk.id,
+                        document_id=chunk.document_id,
+                        content=chunk.content,
+                        metadata=chunk.metadata,
+                        rrf_score=fused_item.rrf_score,
+                        rerank_score=reranked_item.score,
+                        pre_rerank_rank=pre_rank_by_id[reranked_item.chunk_id],
+                        dense_score=fused_item.dense_score,
+                        dense_rank=fused_item.dense_rank,
+                        bm25_score=fused_item.bm25_score,
+                        bm25_rank=fused_item.bm25_rank,
+                        matched_terms=list(fused_item.matched_terms),
+                    )
+                )
+            return HybridSearchResponse(
+                query=clean_query,
+                corpus_id=corpus_id,
+                total_candidates=len(chunks),
+                rrf_k=resolved_rrf_k,
+                reranked=True,
+                reranker_model=self._reranker.model_name,
+                results=hits,
+            )
+
         for rank, item in enumerate(fused[:top_k], start=1):
             chunk = chunk_by_id[item.chunk_id]
             hits.append(
@@ -257,5 +318,7 @@ class HybridSearchService:
             corpus_id=corpus_id,
             total_candidates=len(chunks),
             rrf_k=resolved_rrf_k,
+            reranked=False,
+            reranker_model=None,
             results=hits,
         )

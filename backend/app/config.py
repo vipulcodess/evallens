@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     embedding_base_url: str = "https://openrouter.ai/api/v1"
     embedding_dimensions: int = 256
     rrf_k: int = 60
+    rerank_enabled: bool = True
+    rerank_provider: str = "local"
+    rerank_model: str = "rerank-v3.5"
+    rerank_base_url: str = ""
+    rerank_api_key: str = ""
     max_upload_bytes: int = 10 * 1024 * 1024
     default_chunk_size: int = 800
     default_chunk_overlap: int = 150

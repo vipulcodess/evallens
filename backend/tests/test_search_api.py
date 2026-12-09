@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.services.embeddings import EmbeddingError
 from app.services.hybrid_search import HybridSearchService
+from app.services.reranker import RerankCandidate, RerankError, RerankResult
 
 
 class _FailingEmbedder:
@@ -19,6 +20,21 @@ class _FailingEmbedder:
 
     async def embed_query(self, query: str) -> list[float]:
         raise EmbeddingError("upstream embedding outage")
+
+
+class _FailingReranker:
+    @property
+    def model_name(self) -> str:
+        return "failing-reranker"
+
+    async def rerank(
+        self,
+        query: str,
+        candidates: Sequence[RerankCandidate],
+        *,
+        top_k: int | None = None,
+    ) -> list[RerankResult]:
+        raise RerankError("upstream reranker outage")
 
 
 def test_search_endpoint_returns_rrf_ranked_chunks_and_corpus_filter() -> None:
@@ -64,6 +80,8 @@ def test_search_endpoint_returns_rrf_ranked_chunks_and_corpus_filter() -> None:
     assert payload["corpus_id"] == "rag-core"
     assert payload["total_candidates"] >= 2
     assert payload["rrf_k"] == 60
+    assert payload["reranked"] is True
+    assert payload["reranker_model"] == "local-cross-interaction-v1"
     assert len(payload["results"]) >= 1
 
     top_hit = payload["results"][0]
@@ -71,11 +89,29 @@ def test_search_endpoint_returns_rrf_ranked_chunks_and_corpus_filter() -> None:
     assert top_hit["document_id"] == rag_doc_id
     assert "Reciprocal Rank Fusion" in top_hit["content"]
     assert top_hit["rrf_score"] > 0.0
+    assert top_hit["rerank_score"] is not None
+    assert top_hit["pre_rerank_rank"] is not None
     assert top_hit["dense_score"] is not None
     assert top_hit["dense_rank"] is not None
     assert top_hit["bm25_score"] is not None
     assert top_hit["bm25_rank"] is not None
     assert "bm25" in top_hit["matched_terms"]
+
+    no_rerank_resp = client.post(
+        "/api/search",
+        json={
+            "query": "Reciprocal Rank Fusion BM25 dense",
+            "corpus_id": "rag-core",
+            "top_k": 3,
+            "rerank": False,
+        },
+    )
+    assert no_rerank_resp.status_code == 200
+    no_rerank_payload = no_rerank_resp.json()
+    assert no_rerank_payload["reranked"] is False
+    assert no_rerank_payload["reranker_model"] is None
+    assert no_rerank_payload["results"][0]["rerank_score"] is None
+    assert no_rerank_payload["results"][0]["pre_rerank_rank"] is None
 
     # Deleting the document removes its chunks from search immediately.
     del_resp = client.delete(f"/api/documents/{rag_doc_id}")
@@ -115,3 +151,12 @@ def test_search_endpoint_validation_and_upstream_error_handling() -> None:
     failed = client.post("/api/search", json={"query": "sample"})
     assert failed.status_code == 502
     assert "upstream embedding outage" in failed.json()["detail"]
+
+    app.state.hybrid_search_service = HybridSearchService(
+        store=app.state.document_store,
+        embedder=app.state.embedding_provider,
+        reranker=_FailingReranker(),
+    )
+    rerank_failed = client.post("/api/search", json={"query": "sample"})
+    assert rerank_failed.status_code == 502
+    assert "upstream reranker outage" in rerank_failed.json()["detail"]
