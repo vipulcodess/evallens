@@ -5,7 +5,7 @@
 - [x] **Day 18:** Build document ingestion service (PDF, Markdown, TXT) with overlapping semantic chunking and metadata extraction.
 - [x] **Day 19:** Implement hybrid search combining dense vector embeddings and BM25 lexical scoring with Reciprocal Rank Fusion (RRF).
 - [x] **Day 20:** Add reranking layer and retrieval unit tests on a sample corpus.
-- [ ] **Day 21:** Build citation-grounded SSE `/api/query` endpoint returning inline `[1]`, `[2]` chunk references.
+- [x] **Day 21:** Build citation-grounded SSE `/api/query` endpoint returning inline `[1]`, `[2]` chunk references.
 - [ ] **Day 22:** Integrate Clerk auth so documents, corpora, and eval runs are user/org-scoped.
 
 ## Week 4: Citation UI & Automated Eval Engine
