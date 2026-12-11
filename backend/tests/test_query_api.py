@@ -6,11 +6,11 @@ from collections.abc import AsyncIterator, Sequence
 import httpx
 from fastapi.testclient import TestClient
 
-from app.main import create_app
 from app.services.embeddings import EmbeddingError
 from app.services.hybrid_search import HybridSearchService
 from app.services.llm import ChatMessage, LLMError, LLMStreamChunk, OpenRouterLLMProvider
 from app.services.query import QueryService
+from tests.auth_helpers import auth_headers, create_authed_app
 
 
 def _parse_sse_events(raw_body: str) -> list[tuple[str, dict[str, object]]]:
@@ -67,7 +67,8 @@ class _FailingLLMProvider:
 
 def test_query_sse_streams_grounded_answer_with_inline_citations() -> None:
     """POST /api/query streams sources, token deltas, resolved [1]/[2] citations, and done."""
-    client = TestClient(create_app())
+    client = TestClient(create_authed_app())
+    headers = auth_headers()
 
     doc_rag = (
         b"# Hybrid Search\n"
@@ -82,6 +83,7 @@ def test_query_sse_streams_grounded_answer_with_inline_citations() -> None:
 
     ingest_rag = client.post(
         "/api/documents/ingest",
+        headers=headers,
         files={"file": ("rag_guide.md", doc_rag, "text/markdown")},
         data={"corpus_id": "eval-corpus", "chunk_size": "130", "chunk_overlap": "15"},
     )
@@ -90,6 +92,7 @@ def test_query_sse_streams_grounded_answer_with_inline_citations() -> None:
 
     ingest_other = client.post(
         "/api/documents/ingest",
+        headers=headers,
         files={"file": ("postgres.md", doc_other, "text/markdown")},
         data={"corpus_id": "ops-corpus", "chunk_size": "130", "chunk_overlap": "15"},
     )
@@ -98,6 +101,7 @@ def test_query_sse_streams_grounded_answer_with_inline_citations() -> None:
     with client.stream(
         "POST",
         "/api/query",
+        headers=headers,
         json={
             "query": "How do Reciprocal Rank Fusion and citation spans work?",
             "corpus_id": "eval-corpus",
@@ -156,10 +160,12 @@ def test_query_sse_streams_grounded_answer_with_inline_citations() -> None:
 
 def test_query_sse_with_empty_corpus_emits_no_fabricated_citations() -> None:
     """Querying an empty corpus returns zero sources and zero citations cleanly."""
-    client = TestClient(create_app())
+    client = TestClient(create_authed_app())
+    headers = auth_headers()
 
     response = client.post(
         "/api/query",
+        headers=headers,
         json={"query": "What is inside the empty corpus?", "corpus_id": "missing"},
     )
     assert response.status_code == 200
@@ -173,11 +179,13 @@ def test_query_sse_with_empty_corpus_emits_no_fabricated_citations() -> None:
 
 def test_query_sse_with_openrouter_provider_and_model_override() -> None:
     """POST /api/query forwards OpenRouter SSE deltas and resolves inline [1], [2] spans."""
-    app = create_app()
+    app = create_authed_app()
     client = TestClient(app)
+    headers = auth_headers()
 
     client.post(
         "/api/documents/ingest",
+        headers=headers,
         files={
             "file": (
                 "evals.md",
@@ -217,6 +225,7 @@ def test_query_sse_with_openrouter_provider_and_model_override() -> None:
 
     response = client.post(
         "/api/query",
+        headers=headers,
         json={
             "query": "What do faithfulness and recall measure?",
             "corpus_id": "metrics",
@@ -237,13 +246,15 @@ def test_query_sse_with_openrouter_provider_and_model_override() -> None:
 
 def test_query_sse_validation_and_error_handling() -> None:
     """Validation errors return 422, retrieval failures return 502, LLM errors emit SSE error."""
-    app = create_app()
+    app = create_authed_app()
     client = TestClient(app)
+    headers = auth_headers()
 
-    assert client.post("/api/query", json={"query": "   "}).status_code == 422
+    assert client.post("/api/query", headers=headers, json={"query": "   "}).status_code == 422
     assert (
         client.post(
             "/api/query",
+            headers=headers,
             json={"query": "valid", "dense_weight": 0.0, "bm25_weight": 0.0},
         ).status_code
         == 422
@@ -251,6 +262,7 @@ def test_query_sse_validation_and_error_handling() -> None:
 
     client.post(
         "/api/documents/ingest",
+        headers=headers,
         files={"file": ("doc.txt", b"EvalLens citation grounding test chunk.", "text/plain")},
     )
 
@@ -259,7 +271,7 @@ def test_query_sse_validation_and_error_handling() -> None:
         search_service=app.state.hybrid_search_service,
         llm_provider=_FailingLLMProvider(),
     )
-    err_resp = client.post("/api/query", json={"query": "citation grounding"})
+    err_resp = client.post("/api/query", headers=headers, json={"query": "citation grounding"})
     assert err_resp.status_code == 200
     err_events = _parse_sse_events(err_resp.text)
     assert err_events[0][0] == "sources"
@@ -278,6 +290,10 @@ def test_query_sse_validation_and_error_handling() -> None:
         search_service=failing_search,
         llm_provider=app.state.llm_provider,
     )
-    failed_retrieval = client.post("/api/query", json={"query": "citation grounding"})
+    failed_retrieval = client.post(
+        "/api/query",
+        headers=headers,
+        json={"query": "citation grounding"},
+    )
     assert failed_retrieval.status_code == 502
     assert "embedding service unreachable" in failed_retrieval.json()["detail"]

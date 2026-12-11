@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +13,42 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     environment: str = "development"
     cors_origins: list[str] = ["http://localhost:3000"]
+    auth_required: bool = True
+    clerk_jwks_url: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "clerk_jwks_url",
+            "EVALLENS_CLERK_JWKS_URL",
+            "CLERK_JWKS_URL",
+        ),
+    )
+    clerk_pem_public_key: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "clerk_pem_public_key",
+            "EVALLENS_CLERK_PEM_PUBLIC_KEY",
+            "CLERK_PEM_PUBLIC_KEY",
+            "CLERK_JWT_KEY",
+        ),
+    )
+    clerk_issuer: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "clerk_issuer",
+            "EVALLENS_CLERK_ISSUER",
+            "CLERK_ISSUER",
+        ),
+    )
+    clerk_authorized_parties: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices(
+            "clerk_authorized_parties",
+            "EVALLENS_CLERK_AUTHORIZED_PARTIES",
+            "CLERK_AUTHORIZED_PARTIES",
+        ),
+    )
+    clerk_jwks_cache_ttl_seconds: int = 300
+    clerk_leeway_seconds: int = 10
     openrouter_api_key: str = ""
     embedding_provider: str = "local"
     embedding_model: str = "openai/text-embedding-3-small"
@@ -37,6 +74,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_prefix="EVALLENS_",
         case_sensitive=False,
+        populate_by_name=True,
         extra="ignore",
     )
 

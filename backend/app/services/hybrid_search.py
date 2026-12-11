@@ -117,7 +117,9 @@ class HybridSearchService:
 
         self._embed_lock = asyncio.Lock()
         self._embedding_cache: dict[str, tuple[str, list[float]]] = {}
-        self._bm25_cache: dict[str | None, tuple[tuple[tuple[str, str], ...], BM25Index]] = {}
+        self._bm25_cache: dict[
+            tuple[str | None, str | None], tuple[tuple[tuple[str, str], ...], BM25Index]
+        ] = {}
 
     async def _ensure_chunk_embeddings(
         self,
@@ -152,17 +154,19 @@ class HybridSearchService:
 
     def _get_bm25_index(
         self,
+        scope_key: str | None,
         corpus_id: str | None,
         chunks: Sequence[DocumentChunk],
     ) -> BM25Index:
-        """Return a cached BM25 index for the corpus snapshot, rebuilding only on change."""
+        """Return a cached BM25 index for the scoped corpus snapshot, rebuilding only on change."""
+        cache_key = (scope_key, corpus_id)
         signature = tuple((chunk.id, _content_digest(chunk.content)) for chunk in chunks)
-        cached = self._bm25_cache.get(corpus_id)
+        cached = self._bm25_cache.get(cache_key)
         if cached is not None and cached[0] == signature:
             return cached[1]
 
         index = BM25Index.from_chunks(chunks, k1=self._bm25_k1, b=self._bm25_b)
-        self._bm25_cache[corpus_id] = (signature, index)
+        self._bm25_cache[cache_key] = (signature, index)
         return index
 
     async def _dense_search(
@@ -188,6 +192,7 @@ class HybridSearchService:
         self,
         query: str,
         *,
+        scope_key: str | None = None,
         corpus_id: str | None = None,
         top_k: int = 5,
         candidate_k: int = 20,
@@ -209,7 +214,7 @@ class HybridSearchService:
             raise ValueError("rerank_top_n must be >= 1.")
 
         resolved_rrf_k = rrf_k if rrf_k is not None else self._default_rrf_k
-        chunks = self._store.get_chunks(corpus_id=corpus_id)
+        chunks = self._store.get_chunks(corpus_id=corpus_id, scope_key=scope_key)
         if not chunks:
             return HybridSearchResponse(
                 query=clean_query,
@@ -230,7 +235,7 @@ class HybridSearchService:
 
         bm25_hits: list[BM25Hit] = []
         if bm25_weight > 0.0:
-            bm25_index = self._get_bm25_index(corpus_id, chunks)
+            bm25_index = self._get_bm25_index(scope_key, corpus_id, chunks)
             bm25_hits = bm25_index.search(clean_query, top_k=effective_candidate_k)
 
         fused = reciprocal_rank_fusion(

@@ -61,6 +61,9 @@ class DocumentRecord(BaseModel):
 
     id: str
     corpus_id: str = "default"
+    scope_key: str = "default"
+    created_by: str | None = None
+    org_id: str | None = None
     raw_text: str
     metadata: DocumentMetadata
     chunks: list[DocumentChunk]
@@ -71,6 +74,9 @@ class DocumentSummary(BaseModel):
 
     id: str
     corpus_id: str
+    scope_key: str = "default"
+    created_by: str | None = None
+    org_id: str | None = None
     chunk_count: int
     metadata: DocumentMetadata
 
@@ -80,6 +86,9 @@ class IngestDocumentResponse(BaseModel):
 
     id: str
     corpus_id: str
+    scope_key: str = "default"
+    created_by: str | None = None
+    org_id: str | None = None
     chunk_count: int
     metadata: DocumentMetadata
     chunks: list[DocumentChunk]
@@ -90,6 +99,9 @@ class DocumentDetailResponse(BaseModel):
 
     id: str
     corpus_id: str
+    scope_key: str = "default"
+    created_by: str | None = None
+    org_id: str | None = None
     raw_text: str
     chunk_count: int
     metadata: DocumentMetadata

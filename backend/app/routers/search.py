@@ -5,8 +5,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.config import Settings, get_settings
+from app.models.auth import AuthContext
 from app.models.search import HybridSearchRequest, HybridSearchResponse
 from app.routers.documents import get_document_store
+from app.services.auth import require_auth
 from app.services.embeddings import EmbeddingError, build_embedding_provider
 from app.services.hybrid_search import HybridSearchService
 from app.services.reranker import RerankError, build_reranker_provider
@@ -38,12 +40,14 @@ def get_hybrid_search_service(
 @router.post("", response_model=HybridSearchResponse)
 async def hybrid_search(
     payload: HybridSearchRequest,
+    auth: Annotated[AuthContext, Depends(require_auth)],
     service: Annotated[HybridSearchService, Depends(get_hybrid_search_service)],
 ) -> HybridSearchResponse:
-    """Search ingested document chunks using hybrid dense + BM25 retrieval and RRF."""
+    """Search user/org-scoped document chunks using hybrid dense + BM25 retrieval and RRF."""
     try:
         return await service.search(
             payload.query,
+            scope_key=auth.scope_key,
             corpus_id=payload.corpus_id,
             top_k=payload.top_k,
             candidate_k=payload.candidate_k,

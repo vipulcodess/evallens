@@ -4,10 +4,10 @@ from collections.abc import Sequence
 
 from fastapi.testclient import TestClient
 
-from app.main import create_app
 from app.services.embeddings import EmbeddingError
 from app.services.hybrid_search import HybridSearchService
 from app.services.reranker import RerankCandidate, RerankError, RerankResult
+from tests.auth_helpers import auth_headers, create_authed_app
 
 
 class _FailingEmbedder:
@@ -39,7 +39,8 @@ class _FailingReranker:
 
 def test_search_endpoint_returns_rrf_ranked_chunks_and_corpus_filter() -> None:
     """Ingest documents across corpora and verify /api/search returns fused provenance."""
-    client = TestClient(create_app())
+    client = TestClient(create_authed_app())
+    headers = auth_headers()
 
     doc_rag = (
         b"# Hybrid Retrieval\n"
@@ -54,6 +55,7 @@ def test_search_endpoint_returns_rrf_ranked_chunks_and_corpus_filter() -> None:
 
     resp1 = client.post(
         "/api/documents/ingest",
+        headers=headers,
         files={"file": ("retrieval.md", doc_rag, "text/markdown")},
         data={"corpus_id": "rag-core", "chunk_size": "140", "chunk_overlap": "20"},
     )
@@ -62,6 +64,7 @@ def test_search_endpoint_returns_rrf_ranked_chunks_and_corpus_filter() -> None:
 
     resp2 = client.post(
         "/api/documents/ingest",
+        headers=headers,
         files={"file": ("ui.md", doc_other, "text/markdown")},
         data={"corpus_id": "frontend", "chunk_size": "140", "chunk_overlap": "20"},
     )
@@ -69,6 +72,7 @@ def test_search_endpoint_returns_rrf_ranked_chunks_and_corpus_filter() -> None:
 
     search_resp = client.post(
         "/api/search",
+        headers=headers,
         json={
             "query": "Reciprocal Rank Fusion BM25 dense",
             "corpus_id": "rag-core",
@@ -99,6 +103,7 @@ def test_search_endpoint_returns_rrf_ranked_chunks_and_corpus_filter() -> None:
 
     no_rerank_resp = client.post(
         "/api/search",
+        headers=headers,
         json={
             "query": "Reciprocal Rank Fusion BM25 dense",
             "corpus_id": "rag-core",
@@ -114,11 +119,12 @@ def test_search_endpoint_returns_rrf_ranked_chunks_and_corpus_filter() -> None:
     assert no_rerank_payload["results"][0]["pre_rerank_rank"] is None
 
     # Deleting the document removes its chunks from search immediately.
-    del_resp = client.delete(f"/api/documents/{rag_doc_id}")
+    del_resp = client.delete(f"/api/documents/{rag_doc_id}", headers=headers)
     assert del_resp.status_code == 204
 
     empty_resp = client.post(
         "/api/search",
+        headers=headers,
         json={"query": "Reciprocal Rank Fusion", "corpus_id": "rag-core"},
     )
     assert empty_resp.status_code == 200
@@ -128,27 +134,30 @@ def test_search_endpoint_returns_rrf_ranked_chunks_and_corpus_filter() -> None:
 
 def test_search_endpoint_validation_and_upstream_error_handling() -> None:
     """Invalid requests return 422 and upstream EmbeddingError maps to 502."""
-    app = create_app()
+    app = create_authed_app()
     client = TestClient(app)
+    headers = auth_headers()
 
-    blank_query = client.post("/api/search", json={"query": "   "})
+    blank_query = client.post("/api/search", headers=headers, json={"query": "   "})
     assert blank_query.status_code == 422
 
     zero_weights = client.post(
         "/api/search",
+        headers=headers,
         json={"query": "hybrid", "dense_weight": 0.0, "bm25_weight": 0.0},
     )
     assert zero_weights.status_code == 422
 
     client.post(
         "/api/documents/ingest",
+        headers=headers,
         files={"file": ("sample.txt", b"Sample text for embedding failure test.", "text/plain")},
     )
     app.state.hybrid_search_service = HybridSearchService(
         store=app.state.document_store,
         embedder=_FailingEmbedder(),
     )
-    failed = client.post("/api/search", json={"query": "sample"})
+    failed = client.post("/api/search", headers=headers, json={"query": "sample"})
     assert failed.status_code == 502
     assert "upstream embedding outage" in failed.json()["detail"]
 
@@ -157,6 +166,6 @@ def test_search_endpoint_validation_and_upstream_error_handling() -> None:
         embedder=app.state.embedding_provider,
         reranker=_FailingReranker(),
     )
-    rerank_failed = client.post("/api/search", json={"query": "sample"})
+    rerank_failed = client.post("/api/search", headers=headers, json={"query": "sample"})
     assert rerank_failed.status_code == 502
     assert "upstream reranker outage" in rerank_failed.json()["detail"]

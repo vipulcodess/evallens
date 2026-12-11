@@ -4,16 +4,20 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
+from app.routers.auth import router as auth_router
+from app.routers.corpora import router as corpora_router
 from app.routers.documents import router as documents_router
+from app.routers.eval_runs import router as eval_runs_router
 from app.routers.health import router as health_router
 from app.routers.query import router as query_router
 from app.routers.search import router as search_router
+from app.services.auth import build_clerk_verifier
 from app.services.embeddings import build_embedding_provider
 from app.services.hybrid_search import HybridSearchService
 from app.services.llm import build_llm_provider
 from app.services.query import QueryService
 from app.services.reranker import build_reranker_provider
-from app.services.store import DocumentStore
+from app.services.store import CorpusStore, DocumentStore, EvalRunStore
 
 
 def create_app() -> FastAPI:
@@ -26,6 +30,9 @@ def create_app() -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     store = DocumentStore()
+    corpus_store = CorpusStore()
+    eval_run_store = EvalRunStore()
+    clerk_verifier = build_clerk_verifier(settings)
     embedder = build_embedding_provider(settings)
     reranker = build_reranker_provider(settings)
     search_service = HybridSearchService(
@@ -42,6 +49,9 @@ def create_app() -> FastAPI:
         default_max_tokens=settings.llm_max_tokens,
     )
     app.state.document_store = store
+    app.state.corpus_store = corpus_store
+    app.state.eval_run_store = eval_run_store
+    app.state.clerk_verifier = clerk_verifier
     app.state.embedding_provider = embedder
     app.state.reranker_provider = reranker
     app.state.hybrid_search_service = search_service
@@ -57,9 +67,12 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(health_router)
+    app.include_router(auth_router)
+    app.include_router(corpora_router)
     app.include_router(documents_router)
     app.include_router(search_router)
     app.include_router(query_router)
+    app.include_router(eval_runs_router)
     return app
 
 

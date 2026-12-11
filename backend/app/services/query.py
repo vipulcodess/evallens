@@ -69,10 +69,13 @@ class QueryService:
     async def retrieve_sources(
         self,
         request: QueryRequest,
+        *,
+        scope_key: str | None = None,
     ) -> tuple[HybridSearchResponse, list[CitationSource]]:
         """Run hybrid retrieval + reranking and assign 1-based citation indices."""
         search_response = await self._search_service.search(
             request.query,
+            scope_key=scope_key,
             corpus_id=request.corpus_id,
             top_k=request.top_k,
             candidate_k=request.candidate_k,

@@ -6,8 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 
 from app.config import Settings, get_settings
+from app.models.auth import AuthContext
 from app.models.query import QueryRequest
 from app.routers.search import get_hybrid_search_service
+from app.services.auth import require_auth
 from app.services.embeddings import EmbeddingError
 from app.services.hybrid_search import HybridSearchService
 from app.services.llm import build_llm_provider
@@ -42,11 +44,15 @@ def get_query_service(
 @router.post("")
 async def query_with_citations(
     payload: QueryRequest,
+    auth: Annotated[AuthContext, Depends(require_auth)],
     service: Annotated[QueryService, Depends(get_query_service)],
 ) -> StreamingResponse:
-    """Stream a citation-grounded answer over SSE with inline [1], [2] chunk provenance."""
+    """Stream a citation-grounded answer over SSE scoped to the active user/org."""
     try:
-        search_response, sources = await service.retrieve_sources(payload)
+        search_response, sources = await service.retrieve_sources(
+            payload,
+            scope_key=auth.scope_key,
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

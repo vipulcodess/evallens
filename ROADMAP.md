@@ -6,7 +6,7 @@
 - [x] **Day 19:** Implement hybrid search combining dense vector embeddings and BM25 lexical scoring with Reciprocal Rank Fusion (RRF).
 - [x] **Day 20:** Add reranking layer and retrieval unit tests on a sample corpus.
 - [x] **Day 21:** Build citation-grounded SSE `/api/query` endpoint returning inline `[1]`, `[2]` chunk references.
-- [ ] **Day 22:** Integrate Clerk auth so documents, corpora, and eval runs are user/org-scoped.
+- [x] **Day 22:** Integrate Clerk auth so documents, corpora, and eval runs are user/org-scoped.
 
 ## Week 4: Citation UI & Automated Eval Engine
 - [ ] **Day 23:** Build Next.js split-pane Q&A + Document Viewer with clickable citation badges highlighting source chunks.

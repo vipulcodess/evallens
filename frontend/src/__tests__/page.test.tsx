@@ -1,6 +1,24 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import HomePage from "@/app/page";
+
+vi.mock("@clerk/nextjs", () => ({
+  useAuth: () => ({
+    isLoaded: true,
+    isSignedIn: false,
+    userId: null,
+    orgId: null,
+    getToken: vi.fn().mockResolvedValue(null),
+  }),
+  useOrganization: () => ({ organization: null }),
+  Show: ({ when, children }: { when: string; children: ReactNode }) =>
+    when === "signed-out" ? <>{children}</> : null,
+  SignInButton: ({ children }: { children: ReactNode }) => <>{children}</>,
+  SignUpButton: ({ children }: { children: ReactNode }) => <>{children}</>,
+  OrganizationSwitcher: () => <div data-testid="org-switcher" />,
+  UserButton: () => <div data-testid="user-button" />,
+}));
 
 describe("HomePage", () => {
   afterEach(() => {
@@ -26,6 +44,8 @@ describe("HomePage", () => {
     expect(screen.getByText("Hybrid RAG Pipeline")).toBeInTheDocument();
     expect(screen.getByText("Inline Citation Provenance")).toBeInTheDocument();
     expect(screen.getByText("Automated Eval Engine")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign up" })).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText(/EvalLens API v0\.1\.0 \(ok\)/)).toBeInTheDocument();
