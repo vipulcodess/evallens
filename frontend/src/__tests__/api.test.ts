@@ -1,5 +1,27 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchAuthMe, listCorpora, listDocuments, listEvalRuns } from "@/lib/api";
+import {
+  createCorpus,
+  deleteDocument,
+  fetchAuthMe,
+  getDocument,
+  ingestDocument,
+  listCorpora,
+  listDocuments,
+  listEvalRuns,
+  streamQuery,
+} from "@/lib/api";
+
+function makeSseStream(chunks: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+}
 
 describe("authenticated API client helpers", () => {
   afterEach(() => {
@@ -66,5 +88,176 @@ describe("authenticated API client helpers", () => {
     await expect(listCorpora("expired_jwt", "http://api.test")).rejects.toThrow(
       "Invalid or expired Clerk token"
     );
+  });
+
+  it("supports document detail, ingestion, deletion, and corpus creation", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/api/corpora") && init?.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              id: "research",
+              name: "Research",
+              description: "",
+              scope_key: "default",
+              created_by: "local",
+              org_id: null,
+              document_count: 0,
+              chunk_count: 0,
+              created_at: "2026-12-12T00:00:00Z",
+            }),
+            { status: 201 }
+          );
+        }
+        if (url.endsWith("/api/documents/ingest")) {
+          return new Response(
+            JSON.stringify({
+              id: "doc_1",
+              corpus_id: "research",
+              scope_key: "default",
+              created_by: "local",
+              org_id: null,
+              chunk_count: 1,
+              metadata: {
+                filename: "notes.md",
+                format: "markdown",
+                size_bytes: 12,
+                word_count: 2,
+                char_count: 12,
+              },
+              chunks: [],
+            }),
+            { status: 201 }
+          );
+        }
+        if (url.endsWith("/api/documents/doc_1") && init?.method === "GET") {
+          return new Response(
+            JSON.stringify({
+              id: "doc_1",
+              corpus_id: "research",
+              scope_key: "default",
+              created_by: "local",
+              org_id: null,
+              raw_text: "hello world",
+              chunk_count: 1,
+              metadata: {
+                filename: "notes.md",
+                format: "markdown",
+                size_bytes: 12,
+                word_count: 2,
+                char_count: 11,
+              },
+              chunks: [],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(null, { status: 204 });
+      });
+
+    const corpus = await createCorpus({ name: "Research" }, null, "http://api.test");
+    expect(corpus.id).toBe("research");
+
+    const file = new File(["hello world"], "notes.md", { type: "text/markdown" });
+    const ingested = await ingestDocument(file, { corpusId: "research" }, null, "http://api.test");
+    expect(ingested.id).toBe("doc_1");
+
+    const detail = await getDocument("doc_1", null, "http://api.test");
+    expect(detail.raw_text).toBe("hello world");
+
+    await deleteDocument("doc_1", null, "http://api.test");
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it("parses chunked SSE frames from /api/query", async () => {
+    const sourcesPayload = {
+      query: "What is RRF?",
+      corpus_id: null,
+      reranked: true,
+      reranker_model: "local-cross-encoder",
+      sources: [
+        {
+          citation_index: 1,
+          chunk_id: "chunk_1",
+          document_id: "doc_1",
+          filename: "rag.md",
+          content: "RRF combines ranked lists.",
+          char_start: 0,
+          char_end: 25,
+          page_number: null,
+          section_heading: "Retrieval",
+          rrf_score: 0.032,
+          rerank_score: 0.91,
+          dense_score: 0.85,
+          bm25_score: 5.1,
+        },
+      ],
+    };
+
+    const sseBody = makeSseStream([
+      `event: sources\ndata: ${JSON.stringify(sourcesPayload)}\n\n`,
+      `event: token\ndata: ${JSON.stringify({ delta: "RRF combines " })}\n\n`,
+      `event: token\ndata: ${JSON.stringify({ delta: "ranked lists [1]." })}\n\n`,
+      `event: citations\ndata: ${JSON.stringify({
+        answer: "RRF combines ranked lists [1].",
+        citations: [
+          {
+            citation_index: 1,
+            chunk_id: "chunk_1",
+            document_id: "doc_1",
+            start_char: 25,
+            end_char: 28,
+            marker: "[1]",
+          },
+        ],
+        cited_indices: [1],
+        invalid_indices: [],
+      })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({
+        model: "local-grounded",
+        provider: "local",
+        usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50, latency_ms: 12.5 },
+      })}\n\n`,
+    ]);
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } })
+    );
+
+    const tokens: string[] = [];
+    let citedCount = 0;
+
+    const result = await streamQuery(
+      { query: "What is RRF?", top_k: 5, rerank: true },
+      {
+        onToken: (ev) => tokens.push(ev.delta),
+        onCitations: (ev) => {
+          citedCount = ev.cited_indices.length;
+        },
+      },
+      { token: "jwt_123", baseUrl: "http://api.test" }
+    );
+
+    expect(tokens).toEqual(["RRF combines ", "ranked lists [1]."]);
+    expect(citedCount).toBe(1);
+    expect(result.answer).toBe("RRF combines ranked lists [1].");
+    expect(result.sources?.sources[0]?.chunk_id).toBe("chunk_1");
+    expect(result.done?.usage.total_tokens).toBe(50);
+  });
+
+  it("throws when /api/query emits an SSE error event", async () => {
+    const sseBody = makeSseStream([
+      `event: error\ndata: ${JSON.stringify({ code: "llm_error", message: "Upstream timeout" })}\n\n`,
+    ]);
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } })
+    );
+
+    await expect(
+      streamQuery({ query: "Failing query" }, {}, { baseUrl: "http://api.test" })
+    ).rejects.toThrow("Upstream timeout");
   });
 });

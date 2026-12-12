@@ -9,7 +9,7 @@
 - [x] **Day 22:** Integrate Clerk auth so documents, corpora, and eval runs are user/org-scoped.
 
 ## Week 4: Citation UI & Automated Eval Engine
-- [ ] **Day 23:** Build Next.js split-pane Q&A + Document Viewer with clickable citation badges highlighting source chunks.
+- [x] **Day 23:** Build Next.js split-pane Q&A + Document Viewer with clickable citation badges highlighting source chunks.
 - [ ] **Day 24:** Design golden eval dataset schema (question, expected answer, expected source chunk IDs) and upload/editor UI.
 - [ ] **Day 25:** Build async eval runner in FastAPI executing a dataset against any OpenRouter model.
 - [ ] **Day 26:** Implement LLM-as-a-judge metrics: Faithfulness (groundedness), Answer Relevance, and Context Recall.

@@ -29,6 +29,43 @@ export interface CorpusSummary {
   created_at: string;
 }
 
+export type DocumentFormat = "pdf" | "markdown" | "txt";
+
+export interface DocumentMetadata {
+  filename: string;
+  format: DocumentFormat;
+  size_bytes: number;
+  content_hash?: string;
+  word_count: number;
+  char_count: number;
+  page_count?: number | null;
+  title?: string | null;
+  author?: string | null;
+  headings?: string[];
+  created_at?: string;
+}
+
+export interface ChunkMetadata {
+  document_id: string;
+  filename: string;
+  format: DocumentFormat;
+  chunk_index: number;
+  char_start: number;
+  char_end: number;
+  token_count: number;
+  page_number: number | null;
+  section_heading: string | null;
+  title?: string | null;
+  author?: string | null;
+}
+
+export interface DocumentChunk {
+  id: string;
+  document_id: string;
+  content: string;
+  metadata: ChunkMetadata;
+}
+
 export interface DocumentSummary {
   id: string;
   corpus_id: string;
@@ -36,14 +73,100 @@ export interface DocumentSummary {
   created_by: string | null;
   org_id: string | null;
   chunk_count: number;
-  metadata: {
-    filename: string;
-    format: "pdf" | "markdown" | "txt";
-    size_bytes: number;
-    word_count: number;
-    char_count: number;
-    title?: string | null;
-  };
+  metadata: DocumentMetadata;
+}
+
+export interface DocumentDetailResponse {
+  id: string;
+  corpus_id: string;
+  scope_key: string;
+  created_by: string | null;
+  org_id: string | null;
+  raw_text: string;
+  chunk_count: number;
+  metadata: DocumentMetadata;
+  chunks: DocumentChunk[];
+}
+
+export interface IngestDocumentResponse {
+  id: string;
+  corpus_id: string;
+  scope_key: string;
+  created_by: string | null;
+  org_id: string | null;
+  chunk_count: number;
+  metadata: DocumentMetadata;
+  chunks: DocumentChunk[];
+}
+
+export interface CitationSource {
+  citation_index: number;
+  chunk_id: string;
+  document_id: string;
+  filename: string;
+  content: string;
+  char_start: number;
+  char_end: number;
+  page_number: number | null;
+  section_heading: string | null;
+  rrf_score: number;
+  rerank_score: number | null;
+  dense_score: number | null;
+  bm25_score: number | null;
+}
+
+export interface CitationSpan {
+  citation_index: number;
+  chunk_id: string;
+  document_id: string;
+  start_char: number;
+  end_char: number;
+  marker: string;
+}
+
+export interface QueryUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  latency_ms: number;
+}
+
+export interface SourcesEvent {
+  query: string;
+  corpus_id: string | null;
+  reranked: boolean;
+  reranker_model: string | null;
+  sources: CitationSource[];
+}
+
+export interface TokenEvent {
+  delta: string;
+}
+
+export interface CitationsEvent {
+  answer: string;
+  citations: CitationSpan[];
+  cited_indices: number[];
+  invalid_indices: number[];
+}
+
+export interface DoneEvent {
+  model: string;
+  provider: string;
+  usage: QueryUsage;
+}
+
+export interface ErrorEvent {
+  code: string;
+  message: string;
+}
+
+export interface QueryRequestPayload {
+  query: string;
+  corpus_id?: string | null;
+  model?: string | null;
+  top_k?: number;
+  rerank?: boolean;
 }
 
 export interface EvalRunRecord {
@@ -82,19 +205,43 @@ export async function fetchBackendHealth(
   return (await response.json()) as HealthPayload;
 }
 
-async function authenticatedFetch<T>(
-  path: string,
-  token: string,
-  init: RequestInit = {},
-  baseUrl: string = getApiBaseUrl()
-): Promise<T> {
-  if (!token.trim()) {
+function buildHeaders(
+  token: string | null | undefined,
+  initHeaders?: HeadersInit,
+  accept: string = "application/json"
+): Headers {
+  if (typeof token === "string" && !token.trim()) {
     throw new Error("Missing Clerk session token");
   }
 
-  const headers = new Headers(init.headers);
-  headers.set("Accept", "application/json");
-  headers.set("Authorization", `Bearer ${token}`);
+  const headers = new Headers(initHeaders);
+  headers.set("Accept", accept);
+  if (typeof token === "string") {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  return headers;
+}
+
+async function extractErrorDetail(response: Response): Promise<string> {
+  let detail = `Request failed with status ${response.status}`;
+  try {
+    const errorBody = (await response.json()) as { detail?: string };
+    if (typeof errorBody.detail === "string" && errorBody.detail.trim()) {
+      detail = errorBody.detail;
+    }
+  } catch {
+    // Fall back to HTTP status message if error body is non-JSON.
+  }
+  return detail;
+}
+
+async function authenticatedFetch<T>(
+  path: string,
+  token: string | null | undefined,
+  init: RequestInit = {},
+  baseUrl: string = getApiBaseUrl()
+): Promise<T> {
+  const headers = buildHeaders(token, init.headers);
 
   const response = await fetch(`${baseUrl}${path}`, {
     ...init,
@@ -103,16 +250,7 @@ async function authenticatedFetch<T>(
   });
 
   if (!response.ok) {
-    let detail = `Request failed with status ${response.status}`;
-    try {
-      const errorBody = (await response.json()) as { detail?: string };
-      if (typeof errorBody.detail === "string" && errorBody.detail.trim()) {
-        detail = errorBody.detail;
-      }
-    } catch {
-      // Fall back to HTTP status message if error body is non-JSON.
-    }
-    throw new Error(detail);
+    throw new Error(await extractErrorDetail(response));
   }
 
   return (await response.json()) as T;
@@ -126,14 +264,31 @@ export async function fetchAuthMe(
 }
 
 export async function listCorpora(
-  token: string,
+  token: string | null = null,
   baseUrl: string = getApiBaseUrl()
 ): Promise<CorpusSummary[]> {
   return authenticatedFetch<CorpusSummary[]>("/api/corpora", token, { method: "GET" }, baseUrl);
 }
 
+export async function createCorpus(
+  payload: { name: string; description?: string; id?: string },
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<CorpusSummary> {
+  return authenticatedFetch<CorpusSummary>(
+    "/api/corpora",
+    token,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    baseUrl
+  );
+}
+
 export async function listDocuments(
-  token: string,
+  token: string | null = null,
   corpusId?: string,
   baseUrl: string = getApiBaseUrl()
 ): Promise<DocumentSummary[]> {
@@ -144,6 +299,62 @@ export async function listDocuments(
     { method: "GET" },
     baseUrl
   );
+}
+
+export async function getDocument(
+  documentId: string,
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<DocumentDetailResponse> {
+  return authenticatedFetch<DocumentDetailResponse>(
+    `/api/documents/${encodeURIComponent(documentId)}`,
+    token,
+    { method: "GET" },
+    baseUrl
+  );
+}
+
+export async function ingestDocument(
+  file: File,
+  options: { corpusId?: string; chunkSize?: number; chunkOverlap?: number } = {},
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<IngestDocumentResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (options.corpusId) {
+    formData.append("corpus_id", options.corpusId);
+  }
+  if (typeof options.chunkSize === "number") {
+    formData.append("chunk_size", String(options.chunkSize));
+  }
+  if (typeof options.chunkOverlap === "number") {
+    formData.append("chunk_overlap", String(options.chunkOverlap));
+  }
+
+  return authenticatedFetch<IngestDocumentResponse>(
+    "/api/documents/ingest",
+    token,
+    { method: "POST", body: formData },
+    baseUrl
+  );
+}
+
+export async function deleteDocument(
+  documentId: string,
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<void> {
+  const headers = buildHeaders(token);
+  const response = await fetch(`${baseUrl}/api/documents/${encodeURIComponent(documentId)}`, {
+    method: "DELETE",
+    headers,
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error(await extractErrorDetail(response));
+  }
 }
 
 export async function listEvalRuns(
@@ -158,4 +369,147 @@ export async function listEvalRuns(
     { method: "GET" },
     baseUrl
   );
+}
+
+export interface StreamQueryCallbacks {
+  onSources?: (event: SourcesEvent) => void;
+  onToken?: (event: TokenEvent) => void;
+  onCitations?: (event: CitationsEvent) => void;
+  onDone?: (event: DoneEvent) => void;
+  onError?: (event: ErrorEvent) => void;
+}
+
+export interface StreamQueryResult {
+  sources: SourcesEvent | null;
+  answer: string;
+  citations: CitationsEvent | null;
+  done: DoneEvent | null;
+}
+
+function parseSseBlock(rawBlock: string): { event: string; data: string } | null {
+  const lines = rawBlock.split(/\r?\n/);
+  let eventName = "message";
+  const dataLines: string[] = [];
+
+  for (const line of lines) {
+    if (!line || line.startsWith(":")) {
+      continue;
+    }
+    if (line.startsWith("event:")) {
+      eventName = line.slice("event:".length).trim();
+    } else if (line.startsWith("data:")) {
+      dataLines.push(line.slice("data:".length).trimStart());
+    }
+  }
+
+  if (dataLines.length === 0) {
+    return null;
+  }
+
+  return { event: eventName, data: dataLines.join("\n") };
+}
+
+export async function streamQuery(
+  payload: QueryRequestPayload,
+  callbacks: StreamQueryCallbacks = {},
+  options: {
+    token?: string | null;
+    baseUrl?: string;
+    signal?: AbortSignal;
+  } = {}
+): Promise<StreamQueryResult> {
+  const baseUrl = options.baseUrl ?? getApiBaseUrl();
+  const headers = buildHeaders(
+    options.token,
+    { "Content-Type": "application/json" },
+    "text/event-stream"
+  );
+
+  const response = await fetch(`${baseUrl}/api/query`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+    signal: options.signal,
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error(await extractErrorDetail(response));
+  }
+
+  if (!response.body) {
+    throw new Error("Streaming response body is unavailable");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let sources: SourcesEvent | null = null;
+  let answer = "";
+  let citations: CitationsEvent | null = null;
+  let done: DoneEvent | null = null;
+
+  const dispatchFrame = (rawBlock: string) => {
+    const parsed = parseSseBlock(rawBlock);
+    if (!parsed) {
+      return;
+    }
+
+    const payloadJson = JSON.parse(parsed.data) as unknown;
+    switch (parsed.event) {
+      case "sources": {
+        sources = payloadJson as SourcesEvent;
+        callbacks.onSources?.(sources);
+        break;
+      }
+      case "token": {
+        const tokenEvent = payloadJson as TokenEvent;
+        answer += tokenEvent.delta;
+        callbacks.onToken?.(tokenEvent);
+        break;
+      }
+      case "citations": {
+        citations = payloadJson as CitationsEvent;
+        answer = citations.answer;
+        callbacks.onCitations?.(citations);
+        break;
+      }
+      case "done": {
+        done = payloadJson as DoneEvent;
+        callbacks.onDone?.(done);
+        break;
+      }
+      case "error": {
+        const errorEvent = payloadJson as ErrorEvent;
+        callbacks.onError?.(errorEvent);
+        throw new Error(errorEvent.message || "Query stream failed");
+      }
+      default:
+        break;
+    }
+  };
+
+  while (true) {
+    const { value, done: streamDone } = await reader.read();
+    if (value) {
+      buffer += decoder.decode(value, { stream: !streamDone });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() ?? "";
+      for (const block of blocks) {
+        if (block.trim()) {
+          dispatchFrame(block);
+        }
+      }
+    }
+
+    if (streamDone) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        dispatchFrame(buffer);
+      }
+      break;
+    }
+  }
+
+  return { sources, answer, citations, done };
 }
