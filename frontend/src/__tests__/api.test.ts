@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createCorpus,
+  createEvalDataset,
   deleteDocument,
+  deleteEvalDataset,
   fetchAuthMe,
   getDocument,
+  getEvalDataset,
+  importEvalDataset,
   ingestDocument,
   listCorpora,
   listDocuments,
+  listEvalDatasets,
   listEvalRuns,
   streamQuery,
+  updateEvalDataset,
 } from "@/lib/api";
 
 function makeSseStream(chunks: string[]): ReadableStream<Uint8Array> {
@@ -259,5 +265,95 @@ describe("authenticated API client helpers", () => {
     await expect(
       streamQuery({ query: "Failing query" }, {}, { baseUrl: "http://api.test" })
     ).rejects.toThrow("Upstream timeout");
+  });
+
+  it("supports golden eval dataset CRUD and file import endpoints", async () => {
+    const sampleDataset = {
+      id: "ds_1",
+      name: "Golden RAG v1",
+      description: "Core test suite",
+      corpus_id: "default",
+      case_count: 1,
+      scope_key: "user:user_1",
+      created_by: "user_1",
+      org_id: null,
+      created_at: "2026-12-13T00:00:00Z",
+      updated_at: "2026-12-13T00:00:00Z",
+      cases: [
+        {
+          id: "case_1",
+          question: "What is RRF?",
+          expected_answer: "Reciprocal Rank Fusion.",
+          expected_source_chunk_ids: ["chunk_1"],
+          tags: ["rag"],
+          notes: "",
+        },
+      ],
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/api/eval-datasets") && init?.method === "GET") {
+          return new Response(JSON.stringify([sampleDataset]), { status: 200 });
+        }
+        if (url.endsWith("/api/eval-datasets/ds_1") && init?.method === "GET") {
+          return new Response(JSON.stringify(sampleDataset), { status: 200 });
+        }
+        if (url.endsWith("/api/eval-datasets") && init?.method === "POST") {
+          return new Response(JSON.stringify(sampleDataset), { status: 201 });
+        }
+        if (url.endsWith("/api/eval-datasets/ds_1") && init?.method === "PUT") {
+          return new Response(
+            JSON.stringify({ ...sampleDataset, name: "Golden RAG v1.1" }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith("/api/eval-datasets/import") && init?.method === "POST") {
+          return new Response(JSON.stringify(sampleDataset), { status: 201 });
+        }
+        return new Response(null, { status: 204 });
+      });
+
+    const list = await listEvalDatasets("jwt_1", undefined, "http://api.test");
+    expect(list).toHaveLength(1);
+
+    const fetched = await getEvalDataset("ds_1", "jwt_1", "http://api.test");
+    expect(fetched.cases[0]?.expected_source_chunk_ids).toEqual(["chunk_1"]);
+
+    const created = await createEvalDataset(
+      {
+        name: "Golden RAG v1",
+        corpus_id: "default",
+        cases: [
+          {
+            question: "What is RRF?",
+            expected_answer: "Reciprocal Rank Fusion.",
+            expected_source_chunk_ids: ["chunk_1"],
+          },
+        ],
+      },
+      "jwt_1",
+      "http://api.test"
+    );
+    expect(created.id).toBe("ds_1");
+
+    const updated = await updateEvalDataset(
+      "ds_1",
+      { name: "Golden RAG v1.1" },
+      "jwt_1",
+      "http://api.test"
+    );
+    expect(updated.name).toBe("Golden RAG v1.1");
+
+    const file = new File([JSON.stringify(sampleDataset)], "golden.json", {
+      type: "application/json",
+    });
+    const imported = await importEvalDataset(file, { corpusId: "default" }, "jwt_1", "http://api.test");
+    expect(imported.id).toBe("ds_1");
+
+    await deleteEvalDataset("ds_1", "jwt_1", "http://api.test");
+    expect(fetchSpy).toHaveBeenCalledTimes(6);
   });
 });

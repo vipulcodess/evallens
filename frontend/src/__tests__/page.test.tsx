@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import HomePage from "@/app/page";
@@ -59,6 +59,23 @@ describe("HomePage", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/API offline \(Connection refused\)/)).toBeInTheDocument();
+    });
+  });
+
+  it("switches between Q&A & Citations and Golden Eval Datasets tabs", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    render(<HomePage />);
+    expect(screen.getByTestId("split-pane-workspace")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Golden Eval Datasets" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("eval-dataset-editor")).toBeInTheDocument();
     });
   });
 });

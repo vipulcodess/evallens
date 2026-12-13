@@ -183,6 +183,56 @@ export interface EvalRunRecord {
   created_at: string;
 }
 
+export interface GoldenEvalCaseInput {
+  id?: string | null;
+  question: string;
+  expected_answer: string;
+  expected_source_chunk_ids: string[];
+  tags?: string[];
+  notes?: string;
+}
+
+export interface GoldenEvalCase {
+  id: string;
+  question: string;
+  expected_answer: string;
+  expected_source_chunk_ids: string[];
+  tags: string[];
+  notes: string;
+}
+
+export interface EvalDatasetSummary {
+  id: string;
+  name: string;
+  description: string;
+  corpus_id: string;
+  case_count: number;
+  scope_key: string;
+  created_by: string;
+  org_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvalDatasetRecord extends EvalDatasetSummary {
+  cases: GoldenEvalCase[];
+}
+
+export interface EvalDatasetCreatePayload {
+  id?: string | null;
+  name: string;
+  description?: string;
+  corpus_id?: string;
+  cases: GoldenEvalCaseInput[];
+}
+
+export interface EvalDatasetUpdatePayload {
+  name?: string;
+  description?: string;
+  corpus_id?: string;
+  cases?: GoldenEvalCaseInput[];
+}
+
 const DEFAULT_API_BASE_URL = "http://localhost:8000";
 
 export function getApiBaseUrl(): string {
@@ -369,6 +419,111 @@ export async function listEvalRuns(
     { method: "GET" },
     baseUrl
   );
+}
+
+export async function listEvalDatasets(
+  token: string | null = null,
+  corpusId?: string,
+  baseUrl: string = getApiBaseUrl()
+): Promise<EvalDatasetSummary[]> {
+  const query = corpusId ? `?corpus_id=${encodeURIComponent(corpusId)}` : "";
+  return authenticatedFetch<EvalDatasetSummary[]>(
+    `/api/eval-datasets${query}`,
+    token,
+    { method: "GET" },
+    baseUrl
+  );
+}
+
+export async function getEvalDataset(
+  datasetId: string,
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<EvalDatasetRecord> {
+  return authenticatedFetch<EvalDatasetRecord>(
+    `/api/eval-datasets/${encodeURIComponent(datasetId)}`,
+    token,
+    { method: "GET" },
+    baseUrl
+  );
+}
+
+export async function createEvalDataset(
+  payload: EvalDatasetCreatePayload,
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<EvalDatasetRecord> {
+  return authenticatedFetch<EvalDatasetRecord>(
+    "/api/eval-datasets",
+    token,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    baseUrl
+  );
+}
+
+export async function updateEvalDataset(
+  datasetId: string,
+  payload: EvalDatasetUpdatePayload,
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<EvalDatasetRecord> {
+  return authenticatedFetch<EvalDatasetRecord>(
+    `/api/eval-datasets/${encodeURIComponent(datasetId)}`,
+    token,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    baseUrl
+  );
+}
+
+export async function importEvalDataset(
+  file: File,
+  options: { name?: string; description?: string; corpusId?: string } = {},
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<EvalDatasetRecord> {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (options.name) {
+    formData.append("name", options.name);
+  }
+  if (options.description) {
+    formData.append("description", options.description);
+  }
+  if (options.corpusId) {
+    formData.append("corpus_id", options.corpusId);
+  }
+
+  return authenticatedFetch<EvalDatasetRecord>(
+    "/api/eval-datasets/import",
+    token,
+    { method: "POST", body: formData },
+    baseUrl
+  );
+}
+
+export async function deleteEvalDataset(
+  datasetId: string,
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<void> {
+  const headers = buildHeaders(token);
+  const response = await fetch(`${baseUrl}/api/eval-datasets/${encodeURIComponent(datasetId)}`, {
+    method: "DELETE",
+    headers,
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error(await extractErrorDetail(response));
+  }
 }
 
 export interface StreamQueryCallbacks {

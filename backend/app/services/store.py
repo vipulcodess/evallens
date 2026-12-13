@@ -1,10 +1,17 @@
 """In-memory thread-safe repositories for user/org-scoped documents, corpora, and eval runs."""
 
+from datetime import UTC, datetime
 from threading import RLock
 from uuid import uuid4
 
 from app.models.corpus import CorpusRecord, CorpusSummary
 from app.models.document import DocumentChunk, DocumentRecord, DocumentSummary
+from app.models.eval_dataset import (
+    EvalDatasetRecord,
+    EvalDatasetSummary,
+    GoldenEvalCase,
+    GoldenEvalCaseInput,
+)
 from app.models.eval_run import EvalRunRecord, EvalRunStatus
 
 
@@ -14,6 +21,10 @@ class CorpusConflictError(Exception):
 
 class CorpusNotEmptyError(Exception):
     """Raised when deleting a corpus that still contains documents without cascade."""
+
+
+class EvalDatasetConflictError(Exception):
+    """Raised when creating an eval dataset whose ID already exists in the same scope."""
 
 
 class DocumentStore:
@@ -339,3 +350,155 @@ class EvalRunStore:
         """Remove all stored eval runs."""
         with self._lock:
             self._runs.clear()
+
+
+def _materialize_cases(cases: list[GoldenEvalCaseInput]) -> list[GoldenEvalCase]:
+    """Assign deterministic fallback IDs to any case inputs missing an explicit id."""
+    seen_ids: set[str] = {case.id for case in cases if case.id is not None}
+    materialized: list[GoldenEvalCase] = []
+    for case in cases:
+        case_id = case.id
+        if case_id is None:
+            while True:
+                candidate = f"case_{uuid4().hex[:10]}"
+                if candidate not in seen_ids:
+                    case_id = candidate
+                    seen_ids.add(candidate)
+                    break
+        materialized.append(
+            GoldenEvalCase(
+                id=case_id,
+                question=case.question,
+                expected_answer=case.expected_answer,
+                expected_source_chunk_ids=list(case.expected_source_chunk_ids),
+                tags=list(case.tags),
+                notes=case.notes,
+            )
+        )
+    return materialized
+
+
+class EvalDatasetStore:
+    """Thread-safe in-memory repository for user/org-scoped golden evaluation datasets."""
+
+    def __init__(self) -> None:
+        self._lock = RLock()
+        self._datasets: dict[tuple[str, str], EvalDatasetRecord] = {}
+
+    def create(
+        self,
+        *,
+        name: str,
+        corpus_id: str,
+        cases: list[GoldenEvalCaseInput],
+        scope_key: str,
+        created_by: str,
+        org_id: str | None = None,
+        dataset_id: str | None = None,
+        description: str = "",
+    ) -> EvalDatasetRecord:
+        """Create and store a scoped EvalDatasetRecord; raise on duplicate explicit ID."""
+        resolved_id = dataset_id or f"ds_{uuid4().hex[:10]}"
+        key = (scope_key, resolved_id)
+        materialized_cases = _materialize_cases(cases)
+        now = datetime.now(UTC)
+
+        with self._lock:
+            if key in self._datasets:
+                raise EvalDatasetConflictError(
+                    f"Eval dataset '{resolved_id}' already exists in this workspace."
+                )
+            record = EvalDatasetRecord(
+                id=resolved_id,
+                name=name,
+                description=description,
+                corpus_id=corpus_id,
+                cases=materialized_cases,
+                case_count=len(materialized_cases),
+                scope_key=scope_key,
+                created_by=created_by,
+                org_id=org_id,
+                created_at=now,
+                updated_at=now,
+            )
+            self._datasets[key] = record
+            return record
+
+    def get(self, dataset_id: str, *, scope_key: str) -> EvalDatasetRecord | None:
+        """Fetch a golden eval dataset by ID strictly within scope_key."""
+        with self._lock:
+            return self._datasets.get((scope_key, dataset_id))
+
+    def list_datasets(
+        self,
+        *,
+        scope_key: str,
+        corpus_id: str | None = None,
+    ) -> list[EvalDatasetSummary]:
+        """List golden eval dataset summaries within scope_key, optionally filtered by corpus."""
+        with self._lock:
+            records = [
+                ds
+                for (entry_scope, _), ds in self._datasets.items()
+                if entry_scope == scope_key and (corpus_id is None or ds.corpus_id == corpus_id)
+            ]
+        return [
+            EvalDatasetSummary(
+                id=ds.id,
+                name=ds.name,
+                description=ds.description,
+                corpus_id=ds.corpus_id,
+                case_count=ds.case_count,
+                scope_key=ds.scope_key,
+                created_by=ds.created_by,
+                org_id=ds.org_id,
+                created_at=ds.created_at,
+                updated_at=ds.updated_at,
+            )
+            for ds in records
+        ]
+
+    def update(
+        self,
+        dataset_id: str,
+        *,
+        scope_key: str,
+        name: str | None = None,
+        description: str | None = None,
+        corpus_id: str | None = None,
+        cases: list[GoldenEvalCaseInput] | None = None,
+    ) -> EvalDatasetRecord | None:
+        """Update metadata or cases for a dataset in scope_key, returning None if missing."""
+        key = (scope_key, dataset_id)
+        with self._lock:
+            existing = self._datasets.get(key)
+            if existing is None:
+                return None
+
+            next_cases = _materialize_cases(cases) if cases is not None else existing.cases
+            updated = existing.model_copy(
+                update={
+                    "name": name if name is not None else existing.name,
+                    "description": description if description is not None else existing.description,
+                    "corpus_id": corpus_id if corpus_id is not None else existing.corpus_id,
+                    "cases": next_cases,
+                    "case_count": len(next_cases),
+                    "updated_at": datetime.now(UTC),
+                }
+            )
+            self._datasets[key] = updated
+            return updated
+
+    def delete(self, dataset_id: str, *, scope_key: str) -> bool:
+        """Delete a dataset by ID within scope_key, returning True if deleted."""
+        key = (scope_key, dataset_id)
+        with self._lock:
+            if key not in self._datasets:
+                return False
+            del self._datasets[key]
+            return True
+
+    def clear(self) -> None:
+        """Remove all stored eval datasets."""
+        with self._lock:
+            self._datasets.clear()

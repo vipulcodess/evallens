@@ -1,5 +1,5 @@
-import { SplitPaneWorkspace } from "@/components/SplitPaneWorkspace";
 import { StatusBanner } from "@/components/StatusBanner";
+import { StudioWorkspace } from "@/components/StudioWorkspace";
 import { WorkspaceHeader } from "@/components/WorkspaceHeader";
 
 const CAPABILITIES = [
@@ -40,7 +40,7 @@ export default function HomePage() {
           </div>
         </div>
 
-        <SplitPaneWorkspace />
+        <StudioWorkspace />
 
         <section className="grid gap-4 pt-2 sm:grid-cols-3">
           {CAPABILITIES.map((item) => (

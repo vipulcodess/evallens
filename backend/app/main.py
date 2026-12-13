@@ -7,6 +7,7 @@ from app.config import get_settings
 from app.routers.auth import router as auth_router
 from app.routers.corpora import router as corpora_router
 from app.routers.documents import router as documents_router
+from app.routers.eval_datasets import router as eval_datasets_router
 from app.routers.eval_runs import router as eval_runs_router
 from app.routers.health import router as health_router
 from app.routers.query import router as query_router
@@ -17,7 +18,7 @@ from app.services.hybrid_search import HybridSearchService
 from app.services.llm import build_llm_provider
 from app.services.query import QueryService
 from app.services.reranker import build_reranker_provider
-from app.services.store import CorpusStore, DocumentStore, EvalRunStore
+from app.services.store import CorpusStore, DocumentStore, EvalDatasetStore, EvalRunStore
 
 
 def create_app() -> FastAPI:
@@ -31,6 +32,7 @@ def create_app() -> FastAPI:
     )
     store = DocumentStore()
     corpus_store = CorpusStore()
+    eval_dataset_store = EvalDatasetStore()
     eval_run_store = EvalRunStore()
     clerk_verifier = build_clerk_verifier(settings)
     embedder = build_embedding_provider(settings)
@@ -50,6 +52,7 @@ def create_app() -> FastAPI:
     )
     app.state.document_store = store
     app.state.corpus_store = corpus_store
+    app.state.eval_dataset_store = eval_dataset_store
     app.state.eval_run_store = eval_run_store
     app.state.clerk_verifier = clerk_verifier
     app.state.embedding_provider = embedder
@@ -72,6 +75,7 @@ def create_app() -> FastAPI:
     app.include_router(documents_router)
     app.include_router(search_router)
     app.include_router(query_router)
+    app.include_router(eval_datasets_router)
     app.include_router(eval_runs_router)
     return app
 
