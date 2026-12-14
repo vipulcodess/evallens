@@ -74,6 +74,7 @@ class LLMStreamChunk:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     total_tokens: int | None = None
+    cost_usd: float | None = None
 
 
 class LLMProvider(Protocol):
@@ -321,7 +322,7 @@ class OpenRouterLLMProvider:
 
         prompt_tokens = sum(_approximate_token_count(msg.content) for msg in messages)
         emitted_text: list[str] = []
-        reported_usage: tuple[int, int, int] | None = None
+        reported_usage: tuple[int, int, int, float | None] | None = None
 
         try:
             async with (
@@ -373,7 +374,9 @@ class OpenRouterLLMProvider:
                         p_tok = int(usage.get("prompt_tokens", 0) or 0)
                         c_tok = int(usage.get("completion_tokens", 0) or 0)
                         t_tok = int(usage.get("total_tokens", p_tok + c_tok) or (p_tok + c_tok))
-                        reported_usage = (p_tok, c_tok, t_tok)
+                        raw_cost = usage.get("cost")
+                        cost_usd = float(raw_cost) if isinstance(raw_cost, int | float) else None
+                        reported_usage = (p_tok, c_tok, t_tok, cost_usd)
 
                     choices = chunk_json.get("choices")
                     if isinstance(choices, list) and choices:
@@ -389,16 +392,18 @@ class OpenRouterLLMProvider:
             raise LLMError(f"OpenRouter streaming request failed: {exc}") from exc
 
         if reported_usage is not None:
-            p_tok, c_tok, t_tok = reported_usage
+            p_tok, c_tok, t_tok, cost_usd = reported_usage
         else:
             c_tok = _approximate_token_count("".join(emitted_text))
             p_tok = prompt_tokens
             t_tok = p_tok + c_tok
+            cost_usd = None
 
         yield LLMStreamChunk(
             prompt_tokens=p_tok,
             completion_tokens=c_tok,
             total_tokens=t_tok,
+            cost_usd=cost_usd,
         )
 
 

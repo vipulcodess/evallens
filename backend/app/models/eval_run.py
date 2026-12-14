@@ -1,9 +1,11 @@
-"""Schemas for user/org-scoped evaluation runs."""
+"""Schemas for user/org-scoped evaluation runs and async execution results."""
 
 from datetime import UTC, datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, Field, model_validator
+
+from app.models.query import CitationSpan
 
 
 class EvalRunStatus(StrEnum):
@@ -13,15 +15,87 @@ class EvalRunStatus(StrEnum):
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class EvalCaseStatus(StrEnum):
+    """Execution status for a single golden evaluation case."""
+
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class EvalRunConfig(BaseModel):
+    """Retrieval, generation, and concurrency settings for an evaluation run."""
+
+    top_k: int = Field(default=5, ge=1, le=20)
+    candidate_k: int = Field(default=20, ge=1, le=200)
+    rrf_k: int | None = Field(default=None, ge=1, le=1000)
+    dense_weight: float = Field(default=1.0, ge=0.0, le=10.0)
+    bm25_weight: float = Field(default=1.0, ge=0.0, le=10.0)
+    rerank: bool = True
+    rerank_top_n: int | None = Field(default=None, ge=1, le=200)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=32, le=8192)
+    max_concurrency: int = Field(default=4, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def validate_weights(self) -> "EvalRunConfig":
+        """Ensure at least one retrieval modality is enabled."""
+        if self.dense_weight + self.bm25_weight <= 0.0:
+            raise ValueError("At least one of dense_weight or bm25_weight must be > 0.")
+        return self
+
+
+class EvalRetrievedChunk(BaseModel):
+    """Compact snapshot of a retrieved chunk passed to the evaluated model."""
+
+    citation_index: int = Field(ge=1)
+    chunk_id: str
+    document_id: str
+    filename: str
+    content: str
+    rrf_score: float = Field(ge=0.0)
+    rerank_score: float | None = None
+
+
+class EvalCaseResult(BaseModel):
+    """Per-question execution output, provenance, telemetry, and scores."""
+
+    case_id: str
+    question: str
+    expected_answer: str
+    expected_source_chunk_ids: list[str] = Field(default_factory=list)
+    generated_answer: str = ""
+    status: EvalCaseStatus = EvalCaseStatus.COMPLETED
+    error: str | None = None
+    retrieved_chunk_ids: list[str] = Field(default_factory=list)
+    retrieved_chunks: list[EvalRetrievedChunk] = Field(default_factory=list)
+    citations: list[CitationSpan] = Field(default_factory=list)
+    cited_indices: list[int] = Field(default_factory=list)
+    invalid_indices: list[int] = Field(default_factory=list)
+    cited_chunk_ids: list[str] = Field(default_factory=list)
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    retrieval_latency_ms: float = Field(default=0.0, ge=0.0)
+    generation_latency_ms: float = Field(default=0.0, ge=0.0)
+    ttft_ms: float | None = Field(default=None, ge=0.0)
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    cost_usd: float | None = Field(default=None, ge=0.0)
+    scores: dict[str, float] = Field(default_factory=dict)
 
 
 class EvalRunCreateRequest(BaseModel):
-    """Request payload to register a scoped evaluation run."""
+    """Request payload to register (and optionally execute) a scoped evaluation run."""
 
     name: str = Field(min_length=1, max_length=160)
     corpus_id: str = Field(default="default", min_length=1, max_length=64)
     dataset_id: str | None = Field(default=None, max_length=128)
     model: str = Field(default="openai/gpt-4o-mini", min_length=1, max_length=160)
+    config: EvalRunConfig = Field(default_factory=EvalRunConfig)
+    execute: bool = False
+    wait: bool = False
 
     @model_validator(mode="after")
     def validate_fields(self) -> "EvalRunCreateRequest":
@@ -36,6 +110,54 @@ class EvalRunCreateRequest(BaseModel):
         if self.dataset_id is not None:
             cleaned_ds = self.dataset_id.strip()
             self.dataset_id = cleaned_ds if cleaned_ds else None
+        if self.execute and not self.dataset_id:
+            raise ValueError("dataset_id is required when execute=True.")
+        return self
+
+
+class EvalRunExecuteRequest(BaseModel):
+    """Request payload to create and launch an async evaluation run on a golden dataset."""
+
+    dataset_id: str = Field(min_length=1, max_length=128)
+    name: str | None = Field(default=None, max_length=160)
+    corpus_id: str | None = Field(default=None, max_length=64)
+    model: str = Field(default="openai/gpt-4o-mini", min_length=1, max_length=160)
+    config: EvalRunConfig = Field(default_factory=EvalRunConfig)
+    wait: bool = False
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "EvalRunExecuteRequest":
+        """Normalize and validate dataset_id, model, and optional overrides."""
+        self.dataset_id = self.dataset_id.strip()
+        if not self.dataset_id:
+            raise ValueError("dataset_id must not be blank.")
+        if self.name is not None:
+            cleaned_name = self.name.strip()
+            self.name = cleaned_name if cleaned_name else None
+        if self.corpus_id is not None:
+            cleaned_corpus = self.corpus_id.strip()
+            self.corpus_id = cleaned_corpus if cleaned_corpus else None
+        self.model = self.model.strip()
+        if not self.model:
+            raise ValueError("Model must not be blank.")
+        return self
+
+
+class EvalRunTriggerRequest(BaseModel):
+    """Optional overrides when triggering execution of an existing queued eval run."""
+
+    model: str | None = Field(default=None, max_length=160)
+    config: EvalRunConfig | None = None
+    wait: bool = False
+
+    @model_validator(mode="after")
+    def validate_model(self) -> "EvalRunTriggerRequest":
+        """Strip whitespace from optional model override."""
+        if self.model is not None:
+            cleaned = self.model.strip()
+            if not cleaned:
+                raise ValueError("Model override must not be blank.")
+            self.model = cleaned
         return self
 
 
@@ -47,9 +169,18 @@ class EvalRunRecord(BaseModel):
     corpus_id: str = "default"
     dataset_id: str | None = None
     model: str = "openai/gpt-4o-mini"
+    provider: str | None = None
     status: EvalRunStatus = EvalRunStatus.QUEUED
     scope_key: str
     created_by: str
     org_id: str | None = None
+    config: EvalRunConfig = Field(default_factory=EvalRunConfig)
+    total_cases: int = Field(default=0, ge=0)
+    completed_cases: int = Field(default=0, ge=0)
+    failed_cases: int = Field(default=0, ge=0)
+    error: str | None = None
     metrics: dict[str, float] = Field(default_factory=dict)
+    case_results: list[EvalCaseResult] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    started_at: datetime | None = None
+    completed_at: datetime | None = None

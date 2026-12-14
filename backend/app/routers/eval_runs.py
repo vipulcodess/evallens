@@ -1,13 +1,34 @@
-"""User/organization-scoped evaluation run API endpoints."""
+"""User/organization-scoped evaluation run and async execution API endpoints."""
 
+import contextlib
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 
+from app.config import Settings, get_settings
 from app.models.auth import AuthContext
-from app.models.eval_run import EvalRunCreateRequest, EvalRunRecord
+from app.models.eval_run import (
+    EvalCaseResult,
+    EvalRunCreateRequest,
+    EvalRunExecuteRequest,
+    EvalRunRecord,
+    EvalRunStatus,
+    EvalRunTriggerRequest,
+)
+from app.routers.eval_datasets import get_eval_dataset_store
+from app.routers.search import get_hybrid_search_service
 from app.services.auth import require_auth
-from app.services.store import EvalRunStore
+from app.services.eval_runner import (
+    EvalDatasetEmptyError,
+    EvalDatasetNotFoundError,
+    EvalRunConflictError,
+    EvalRunnerError,
+    EvalRunnerService,
+    EvalRunNotFoundError,
+)
+from app.services.hybrid_search import HybridSearchService
+from app.services.llm import LLMProvider, build_llm_provider
+from app.services.store import EvalDatasetStore, EvalRunStore
 
 router = APIRouter(prefix="/api/eval-runs", tags=["eval-runs"])
 
@@ -21,22 +42,150 @@ def get_eval_run_store(request: Request) -> EvalRunStore:
     return store
 
 
+def get_llm_provider(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> LLMProvider:
+    """Resolve or lazily initialize the configured LLM provider."""
+    provider: LLMProvider | None = getattr(request.app.state, "llm_provider", None)
+    if provider is None:
+        provider = build_llm_provider(settings)
+        request.app.state.llm_provider = provider
+    return provider
+
+
+def get_eval_runner_service(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+    run_store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+    dataset_store: Annotated[EvalDatasetStore, Depends(get_eval_dataset_store)],
+    search_service: Annotated[HybridSearchService, Depends(get_hybrid_search_service)],
+    llm_provider: Annotated[LLMProvider, Depends(get_llm_provider)],
+) -> EvalRunnerService:
+    """Resolve or lazily initialize EvalRunnerService synced with current app state."""
+    runner = getattr(request.app.state, "eval_runner_service", None)
+    if (
+        not isinstance(runner, EvalRunnerService)
+        or runner.llm_provider is not llm_provider
+        or runner.search_service is not search_service
+    ):
+        runner = EvalRunnerService(
+            run_store=run_store,
+            dataset_store=dataset_store,
+            search_service=search_service,
+            llm_provider=llm_provider,
+            default_temperature=settings.llm_temperature,
+            default_max_tokens=settings.llm_max_tokens,
+            default_max_concurrency=settings.eval_max_concurrency,
+        )
+        request.app.state.eval_runner_service = runner
+    return runner
+
+
+def _translate_runner_error(exc: EvalRunnerError) -> HTTPException:
+    if isinstance(exc, (EvalDatasetNotFoundError, EvalRunNotFoundError)):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    if isinstance(exc, EvalRunConflictError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
 @router.post("", response_model=EvalRunRecord, status_code=status.HTTP_201_CREATED)
-def create_eval_run(
+async def create_eval_run(
     payload: EvalRunCreateRequest,
     auth: Annotated[AuthContext, Depends(require_auth)],
     store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+    runner: Annotated[EvalRunnerService, Depends(get_eval_runner_service)],
 ) -> EvalRunRecord:
-    """Register a new evaluation run scoped to the active Clerk user or organization."""
+    """Register a scoped evaluation run, optionally launching execution immediately."""
+    if payload.execute:
+        assert payload.dataset_id is not None
+        try:
+            return await runner.start_run(
+                dataset_id=payload.dataset_id,
+                name=payload.name,
+                corpus_id=payload.corpus_id,
+                model=payload.model,
+                config=payload.config,
+                scope_key=auth.scope_key,
+                created_by=auth.user_id,
+                org_id=auth.org_id,
+                wait=payload.wait,
+            )
+        except EvalRunnerError as exc:
+            raise _translate_runner_error(exc) from exc
+
     return store.create(
         name=payload.name,
         corpus_id=payload.corpus_id,
         dataset_id=payload.dataset_id,
         model=payload.model,
+        config=payload.config,
         scope_key=auth.scope_key,
         created_by=auth.user_id,
         org_id=auth.org_id,
     )
+
+
+@router.post("/execute", response_model=EvalRunRecord, status_code=status.HTTP_202_ACCEPTED)
+async def execute_eval_run(
+    payload: EvalRunExecuteRequest,
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    runner: Annotated[EvalRunnerService, Depends(get_eval_runner_service)],
+) -> EvalRunRecord:
+    """Create and asynchronously execute a golden dataset against any OpenRouter model."""
+    try:
+        return await runner.start_run(
+            dataset_id=payload.dataset_id,
+            name=payload.name,
+            corpus_id=payload.corpus_id,
+            model=payload.model,
+            config=payload.config,
+            scope_key=auth.scope_key,
+            created_by=auth.user_id,
+            org_id=auth.org_id,
+            wait=payload.wait,
+        )
+    except (EvalDatasetNotFoundError, EvalDatasetEmptyError, EvalRunnerError) as exc:
+        raise _translate_runner_error(exc) from exc
+
+
+@router.post(
+    "/{run_id}/execute",
+    response_model=EvalRunRecord,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def trigger_eval_run_execution(
+    run_id: str,
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    runner: Annotated[EvalRunnerService, Depends(get_eval_runner_service)],
+    payload: Annotated[EvalRunTriggerRequest | None, Body()] = None,
+) -> EvalRunRecord:
+    """Trigger async execution for an existing scoped evaluation run."""
+    opts = payload or EvalRunTriggerRequest()
+    try:
+        return await runner.trigger_existing_run(
+            run_id,
+            scope_key=auth.scope_key,
+            model=opts.model,
+            config=opts.config,
+            wait=opts.wait,
+        )
+    except EvalRunnerError as exc:
+        raise _translate_runner_error(exc) from exc
+
+
+@router.post("/{run_id}/cancel", response_model=EvalRunRecord)
+async def cancel_eval_run(
+    run_id: str,
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    runner: Annotated[EvalRunnerService, Depends(get_eval_runner_service)],
+) -> EvalRunRecord:
+    """Cancel an active queued or running evaluation run within scope."""
+    try:
+        return await runner.cancel_run(run_id, scope_key=auth.scope_key)
+    except EvalRunnerError as exc:
+        raise _translate_runner_error(exc) from exc
 
 
 @router.get("", response_model=list[EvalRunRecord])
@@ -44,9 +193,16 @@ def list_eval_runs(
     auth: Annotated[AuthContext, Depends(require_auth)],
     store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
     corpus_id: Annotated[str | None, Query()] = None,
+    dataset_id: Annotated[str | None, Query()] = None,
+    run_status: Annotated[EvalRunStatus | None, Query(alias="status")] = None,
 ) -> list[EvalRunRecord]:
     """List evaluation runs within the active user/org scope."""
-    return store.list_runs(scope_key=auth.scope_key, corpus_id=corpus_id)
+    return store.list_runs(
+        scope_key=auth.scope_key,
+        corpus_id=corpus_id,
+        dataset_id=dataset_id,
+        status=run_status,
+    )
 
 
 @router.get("/{run_id}", response_model=EvalRunRecord)
@@ -65,13 +221,40 @@ def get_eval_run(
     return record
 
 
-@router.delete("/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_eval_run(
+@router.get("/{run_id}/results", response_model=list[EvalCaseResult])
+def get_eval_run_results(
     run_id: str,
     auth: Annotated[AuthContext, Depends(require_auth)],
     store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+) -> list[EvalCaseResult]:
+    """Fetch per-question execution results for a scoped evaluation run."""
+    record = store.get(run_id, scope_key=auth.scope_key)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Eval run '{run_id}' not found.",
+        )
+    return record.case_results
+
+
+@router.delete("/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_eval_run(
+    run_id: str,
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+    runner: Annotated[EvalRunnerService, Depends(get_eval_runner_service)],
 ) -> Response:
-    """Delete an evaluation run within the active user/org scope."""
+    """Cancel if running and delete an evaluation run within the active user/org scope."""
+    existing = store.get(run_id, scope_key=auth.scope_key)
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Eval run '{run_id}' not found.",
+        )
+    if existing.status in {EvalRunStatus.QUEUED, EvalRunStatus.RUNNING}:
+        with contextlib.suppress(EvalRunnerError):
+            await runner.cancel_run(run_id, scope_key=auth.scope_key)
+
     if not store.delete(run_id, scope_key=auth.scope_key):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

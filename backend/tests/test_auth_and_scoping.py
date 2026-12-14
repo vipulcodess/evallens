@@ -451,6 +451,10 @@ def test_eval_runs_are_user_and_org_scoped() -> None:
         ("POST", "/api/eval-datasets/import"),
         ("GET", "/api/eval-runs"),
         ("POST", "/api/eval-runs"),
+        ("POST", "/api/eval-runs/execute"),
+        ("POST", "/api/eval-runs/run_1/execute"),
+        ("POST", "/api/eval-runs/run_1/cancel"),
+        ("GET", "/api/eval-runs/run_1/results"),
     ],
 )
 def test_protected_endpoints_reject_unauthenticated_requests(method: str, path: str) -> None:

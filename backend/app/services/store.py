@@ -12,7 +12,13 @@ from app.models.eval_dataset import (
     GoldenEvalCase,
     GoldenEvalCaseInput,
 )
-from app.models.eval_run import EvalRunRecord, EvalRunStatus
+from app.models.eval_run import (
+    EvalCaseResult,
+    EvalCaseStatus,
+    EvalRunConfig,
+    EvalRunRecord,
+    EvalRunStatus,
+)
 
 
 class CorpusConflictError(Exception):
@@ -269,6 +275,9 @@ class EvalRunStore:
         created_by: str,
         org_id: str | None = None,
         dataset_id: str | None = None,
+        config: EvalRunConfig | None = None,
+        total_cases: int = 0,
+        provider: str | None = None,
     ) -> EvalRunRecord:
         """Create and store a new scoped EvalRunRecord."""
         run = EvalRunRecord(
@@ -277,10 +286,13 @@ class EvalRunStore:
             corpus_id=corpus_id,
             dataset_id=dataset_id,
             model=model,
+            provider=provider,
             status=EvalRunStatus.QUEUED,
             scope_key=scope_key,
             created_by=created_by,
             org_id=org_id,
+            config=config or EvalRunConfig(),
+            total_cases=total_cases,
         )
         with self._lock:
             self._runs[run.id] = run
@@ -301,25 +313,31 @@ class EvalRunStore:
         *,
         scope_key: str | None = None,
         corpus_id: str | None = None,
+        dataset_id: str | None = None,
+        status: EvalRunStatus | None = None,
     ) -> list[EvalRunRecord]:
-        """List eval runs filtered by scope_key and optional corpus_id."""
+        """List eval runs filtered by scope_key and optional corpus/dataset/status."""
         with self._lock:
             return [
                 run
                 for run in self._runs.values()
                 if (scope_key is None or run.scope_key == scope_key)
                 and (corpus_id is None or run.corpus_id == corpus_id)
+                and (dataset_id is None or run.dataset_id == dataset_id)
+                and (status is None or run.status == status)
             ]
 
-    def update_status(
+    def mark_running(
         self,
         run_id: str,
         *,
-        status: EvalRunStatus,
+        total_cases: int,
         scope_key: str | None = None,
-        metrics: dict[str, float] | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        config: EvalRunConfig | None = None,
     ) -> EvalRunRecord | None:
-        """Update run status and optional metrics if the run exists within scope."""
+        """Transition an eval run into RUNNING state and reset execution counters."""
         with self._lock:
             run = self._runs.get(run_id)
             if run is None:
@@ -328,8 +346,101 @@ class EvalRunStore:
                 return None
             updated = run.model_copy(
                 update={
+                    "status": EvalRunStatus.RUNNING,
+                    "provider": provider if provider is not None else run.provider,
+                    "model": model if model is not None else run.model,
+                    "config": config if config is not None else run.config,
+                    "total_cases": total_cases,
+                    "completed_cases": 0,
+                    "failed_cases": 0,
+                    "error": None,
+                    "metrics": {},
+                    "case_results": [],
+                    "started_at": datetime.now(UTC),
+                    "completed_at": None,
+                }
+            )
+            self._runs[run_id] = updated
+            return updated
+
+    def record_case_result(self, run_id: str, result: EvalCaseResult) -> EvalRunRecord | None:
+        """Append a finished case result and increment live run progress counters."""
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                return None
+            next_results = [*run.case_results, result]
+            is_failed = result.status == EvalCaseStatus.FAILED
+            updated = run.model_copy(
+                update={
+                    "case_results": next_results,
+                    "completed_cases": run.completed_cases + (0 if is_failed else 1),
+                    "failed_cases": run.failed_cases + (1 if is_failed else 0),
+                }
+            )
+            self._runs[run_id] = updated
+            return updated
+
+    def finalize_run(
+        self,
+        run_id: str,
+        *,
+        status: EvalRunStatus,
+        metrics: dict[str, float],
+        case_results: list[EvalCaseResult] | None = None,
+        error: str | None = None,
+    ) -> EvalRunRecord | None:
+        """Finalize an eval run with terminal status, ordered results, and aggregate metrics."""
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                return None
+            final_results = case_results if case_results is not None else run.case_results
+            completed_count = sum(
+                1 for item in final_results if item.status == EvalCaseStatus.COMPLETED
+            )
+            failed_count = sum(1 for item in final_results if item.status == EvalCaseStatus.FAILED)
+            updated = run.model_copy(
+                update={
+                    "status": status,
+                    "metrics": dict(metrics),
+                    "case_results": final_results,
+                    "completed_cases": completed_count,
+                    "failed_cases": failed_count,
+                    "error": error,
+                    "completed_at": datetime.now(UTC),
+                }
+            )
+            self._runs[run_id] = updated
+            return updated
+
+    def update_status(
+        self,
+        run_id: str,
+        *,
+        status: EvalRunStatus,
+        scope_key: str | None = None,
+        metrics: dict[str, float] | None = None,
+        error: str | None = None,
+    ) -> EvalRunRecord | None:
+        """Update run status and optional metrics if the run exists within scope."""
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                return None
+            if scope_key is not None and run.scope_key != scope_key:
+                return None
+            terminal = status in {
+                EvalRunStatus.COMPLETED,
+                EvalRunStatus.FAILED,
+                EvalRunStatus.CANCELLED,
+            }
+            updated = run.model_copy(
+                update={
                     "status": status,
                     "metrics": dict(metrics) if metrics is not None else run.metrics,
+                    "error": error if error is not None else run.error,
+                    "completed_at": datetime.now(UTC) if terminal else run.completed_at,
                 }
             )
             self._runs[run_id] = updated

@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 60.0
     llm_temperature: float = 0.1
     llm_max_tokens: int = 1024
+    eval_max_concurrency: int = 4
     max_upload_bytes: int = 10 * 1024 * 1024
     default_chunk_size: int = 800
     default_chunk_overlap: int = 150

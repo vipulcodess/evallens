@@ -1,5 +1,8 @@
 """FastAPI application entrypoint and factory."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -14,11 +17,23 @@ from app.routers.query import router as query_router
 from app.routers.search import router as search_router
 from app.services.auth import build_clerk_verifier
 from app.services.embeddings import build_embedding_provider
+from app.services.eval_runner import EvalRunnerService
 from app.services.hybrid_search import HybridSearchService
 from app.services.llm import build_llm_provider
 from app.services.query import QueryService
 from app.services.reranker import build_reranker_provider
 from app.services.store import CorpusStore, DocumentStore, EvalDatasetStore, EvalRunStore
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Cancel any active background eval runner tasks on shutdown."""
+    try:
+        yield
+    finally:
+        runner = getattr(app.state, "eval_runner_service", None)
+        if isinstance(runner, EvalRunnerService):
+            await runner.shutdown()
 
 
 def create_app() -> FastAPI:
@@ -29,6 +44,7 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
+        lifespan=_lifespan,
     )
     store = DocumentStore()
     corpus_store = CorpusStore()
@@ -50,6 +66,15 @@ def create_app() -> FastAPI:
         default_temperature=settings.llm_temperature,
         default_max_tokens=settings.llm_max_tokens,
     )
+    eval_runner_service = EvalRunnerService(
+        run_store=eval_run_store,
+        dataset_store=eval_dataset_store,
+        search_service=search_service,
+        llm_provider=llm_provider,
+        default_temperature=settings.llm_temperature,
+        default_max_tokens=settings.llm_max_tokens,
+        default_max_concurrency=settings.eval_max_concurrency,
+    )
     app.state.document_store = store
     app.state.corpus_store = corpus_store
     app.state.eval_dataset_store = eval_dataset_store
@@ -60,6 +85,7 @@ def create_app() -> FastAPI:
     app.state.hybrid_search_service = search_service
     app.state.llm_provider = llm_provider
     app.state.query_service = query_service
+    app.state.eval_runner_service = eval_runner_service
 
     app.add_middleware(
         CORSMiddleware,
