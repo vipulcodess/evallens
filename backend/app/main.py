@@ -17,6 +17,7 @@ from app.routers.query import router as query_router
 from app.routers.search import router as search_router
 from app.services.auth import build_clerk_verifier
 from app.services.embeddings import build_embedding_provider
+from app.services.eval_judge import build_eval_judge
 from app.services.eval_runner import EvalRunnerService
 from app.services.hybrid_search import HybridSearchService
 from app.services.llm import build_llm_provider
@@ -60,6 +61,7 @@ def create_app() -> FastAPI:
         default_rrf_k=settings.rrf_k,
     )
     llm_provider = build_llm_provider(settings)
+    eval_judge = build_eval_judge(settings)
     query_service = QueryService(
         search_service=search_service,
         llm_provider=llm_provider,
@@ -71,6 +73,7 @@ def create_app() -> FastAPI:
         dataset_store=eval_dataset_store,
         search_service=search_service,
         llm_provider=llm_provider,
+        eval_judge=eval_judge,
         default_temperature=settings.llm_temperature,
         default_max_tokens=settings.llm_max_tokens,
         default_max_concurrency=settings.eval_max_concurrency,
@@ -84,6 +87,7 @@ def create_app() -> FastAPI:
     app.state.reranker_provider = reranker
     app.state.hybrid_search_service = search_service
     app.state.llm_provider = llm_provider
+    app.state.eval_judge = eval_judge
     app.state.query_service = query_service
     app.state.eval_runner_service = eval_runner_service
 

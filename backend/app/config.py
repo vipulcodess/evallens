@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.1
     llm_max_tokens: int = 1024
     eval_max_concurrency: int = 4
+    eval_judge_provider: str = "auto"
+    eval_judge_model: str = ""
+    eval_judge_temperature: float = 0.0
+    eval_judge_max_tokens: int = 1024
     max_upload_bytes: int = 10 * 1024 * 1024
     default_chunk_size: int = 800
     default_chunk_overlap: int = 150

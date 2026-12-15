@@ -8,6 +8,7 @@ from collections.abc import Sequence
 
 from app.models.eval_dataset import EvalDatasetRecord, GoldenEvalCase
 from app.models.eval_run import (
+    EvalCaseJudgeResult,
     EvalCaseResult,
     EvalCaseStatus,
     EvalRetrievedChunk,
@@ -18,6 +19,7 @@ from app.models.eval_run import (
 from app.models.query import CitationSource
 from app.services.citations import build_citation_prompt, extract_citations
 from app.services.embeddings import EmbeddingError
+from app.services.eval_judge import EvalJudge, EvalJudgeError
 from app.services.hybrid_search import HybridSearchService
 from app.services.llm import LLMError, LLMProvider
 from app.services.query import build_citation_sources as _build_sources
@@ -119,7 +121,46 @@ def compute_run_metrics(results: Sequence[EvalCaseResult]) -> dict[str, float]:
     if known_costs:
         metrics["total_cost_usd"] = round(sum(known_costs), 6)
 
+    for score_key, metric_key in (
+        ("faithfulness", "avg_faithfulness"),
+        ("answer_relevance", "avg_answer_relevance"),
+        ("context_recall", "avg_context_recall"),
+        ("judge_overall", "avg_judge_score"),
+    ):
+        vals = [res.scores[score_key] for res in completed if score_key in res.scores]
+        if vals:
+            metrics[metric_key] = round(_mean(vals), 4)
+
+    judge_tokens = [res.judge.judge_tokens for res in completed if res.judge is not None]
+    if any(tokens > 0 for tokens in judge_tokens):
+        metrics["total_judge_tokens"] = float(sum(judge_tokens))
+
+    judge_costs = [
+        res.judge.judge_cost_usd
+        for res in completed
+        if res.judge is not None and res.judge.judge_cost_usd is not None
+    ]
+    if judge_costs:
+        metrics["total_judge_cost_usd"] = round(sum(judge_costs), 6)
+
     return metrics
+
+
+def _apply_judge_scores(
+    base_scores: dict[str, float],
+    judge_result: EvalCaseJudgeResult,
+) -> dict[str, float]:
+    """Return a copy of scores populated with LLM-as-a-judge metrics."""
+    next_scores = dict(base_scores)
+    if judge_result.faithfulness is not None:
+        next_scores["faithfulness"] = judge_result.faithfulness.score
+    if judge_result.answer_relevance is not None:
+        next_scores["answer_relevance"] = judge_result.answer_relevance.score
+    if judge_result.context_recall is not None:
+        next_scores["context_recall"] = judge_result.context_recall.score
+    if judge_result.overall_score is not None:
+        next_scores["judge_overall"] = judge_result.overall_score
+    return next_scores
 
 
 def _to_retrieved_snapshots(sources: Sequence[CitationSource]) -> list[EvalRetrievedChunk]:
@@ -148,6 +189,7 @@ class EvalRunnerService:
         dataset_store: EvalDatasetStore,
         search_service: HybridSearchService,
         llm_provider: LLMProvider,
+        eval_judge: EvalJudge | None = None,
         default_temperature: float = 0.1,
         default_max_tokens: int = 1024,
         default_max_concurrency: int = 4,
@@ -156,6 +198,7 @@ class EvalRunnerService:
         self._dataset_store = dataset_store
         self._search_service = search_service
         self._llm = llm_provider
+        self._eval_judge = eval_judge
         self._default_temperature = default_temperature
         self._default_max_tokens = default_max_tokens
         self._default_max_concurrency = default_max_concurrency
@@ -165,6 +208,11 @@ class EvalRunnerService:
     def llm_provider(self) -> LLMProvider:
         """Return the active LLM provider used by this runner."""
         return self._llm
+
+    @property
+    def eval_judge(self) -> EvalJudge | None:
+        """Return the active LLM-as-a-judge evaluator, if configured."""
+        return self._eval_judge
 
     @property
     def search_service(self) -> HybridSearchService:
@@ -290,6 +338,84 @@ class EvalRunnerService:
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
         return self._run_store.get(run_id)
+
+    async def judge_existing_run(
+        self,
+        run_id: str,
+        *,
+        scope_key: str,
+        judge_model: str | None = None,
+    ) -> EvalRunRecord:
+        """Score or re-score completed cases of an existing eval run with the LLM judge."""
+        run = self._run_store.get(run_id, scope_key=scope_key)
+        if run is None:
+            raise EvalRunNotFoundError(f"Eval run '{run_id}' not found.")
+        if run.status in {EvalRunStatus.QUEUED, EvalRunStatus.RUNNING} or run.id in self._tasks:
+            raise EvalRunConflictError(
+                f"Eval run '{run_id}' cannot be judged while status is '{run.status}'."
+            )
+        if self._eval_judge is None:
+            raise EvalRunnerError("No eval judge is configured.")
+
+        resolved_judge_model = judge_model or run.config.judge_model
+        semaphore = asyncio.Semaphore(run.config.max_concurrency)
+
+        async def _score_case(case_result: EvalCaseResult) -> EvalCaseResult:
+            if case_result.status != EvalCaseStatus.COMPLETED:
+                return case_result
+            async with semaphore:
+                scores, judge_detail = await self._run_judge(
+                    question=case_result.question,
+                    generated_answer=case_result.generated_answer,
+                    expected_answer=case_result.expected_answer,
+                    contexts=[chunk.content for chunk in case_result.retrieved_chunks],
+                    base_scores=case_result.scores,
+                    judge_model=resolved_judge_model,
+                )
+            return case_result.model_copy(update={"scores": scores, "judge": judge_detail})
+
+        updated_cases = list(
+            await asyncio.gather(*[_score_case(item) for item in run.case_results])
+        )
+        updated_metrics = compute_run_metrics(updated_cases)
+        updated_run = self._run_store.update_scores(
+            run_id,
+            scope_key=scope_key,
+            case_results=updated_cases,
+            metrics=updated_metrics,
+        )
+        assert updated_run is not None
+        return updated_run
+
+    async def _run_judge(
+        self,
+        *,
+        question: str,
+        generated_answer: str,
+        expected_answer: str,
+        contexts: Sequence[str],
+        base_scores: dict[str, float],
+        judge_model: str | None,
+    ) -> tuple[dict[str, float], EvalCaseJudgeResult | None]:
+        if self._eval_judge is None:
+            return dict(base_scores), None
+
+        resolved_model = (judge_model or self._eval_judge.model_name).strip()
+        try:
+            judge_result = await self._eval_judge.evaluate_case(
+                question=question,
+                generated_answer=generated_answer,
+                expected_answer=expected_answer,
+                contexts=contexts,
+                judge_model=resolved_model,
+            )
+        except (EvalJudgeError, ValueError) as exc:
+            return dict(base_scores), EvalCaseJudgeResult(
+                judge_provider=self._eval_judge.provider_name,
+                judge_model=resolved_model or self._eval_judge.model_name,
+                error=str(exc),
+            )
+        return _apply_judge_scores(base_scores, judge_result), judge_result
 
     async def shutdown(self) -> None:
         """Cancel and await all active background evaluation tasks during app shutdown."""
@@ -435,6 +561,17 @@ class EvalRunnerService:
 
                 if not sources:
                     total_ms = round((time.perf_counter() - case_started) * 1000.0, 2)
+                    scores: dict[str, float] = {}
+                    judge_detail: EvalCaseJudgeResult | None = None
+                    if config.judge_enabled:
+                        scores, judge_detail = await self._run_judge(
+                            question=case.question,
+                            generated_answer=_EMPTY_CORPUS_ANSWER,
+                            expected_answer=case.expected_answer,
+                            contexts=[],
+                            base_scores={},
+                            judge_model=config.judge_model,
+                        )
                     result = EvalCaseResult(
                         case_id=case.id,
                         question=case.question,
@@ -445,6 +582,8 @@ class EvalRunnerService:
                         latency_ms=total_ms,
                         retrieval_latency_ms=retrieval_ms,
                         generation_latency_ms=0.0,
+                        scores=scores,
+                        judge=judge_detail,
                     )
                     self._run_store.record_case_result(run_id, result)
                     return result
@@ -496,6 +635,18 @@ class EvalRunnerService:
                     if src is not None and src.chunk_id not in cited_chunk_ids:
                         cited_chunk_ids.append(src.chunk_id)
 
+                scores = {}
+                judge_detail = None
+                if config.judge_enabled:
+                    scores, judge_detail = await self._run_judge(
+                        question=case.question,
+                        generated_answer=full_answer,
+                        expected_answer=case.expected_answer,
+                        contexts=[src.content for src in sources],
+                        base_scores={},
+                        judge_model=config.judge_model,
+                    )
+
                 total_ms = round((time.perf_counter() - case_started) * 1000.0, 2)
                 result = EvalCaseResult(
                     case_id=case.id,
@@ -518,6 +669,8 @@ class EvalRunnerService:
                     completion_tokens=completion_tokens,
                     total_tokens=total_tokens,
                     cost_usd=cost_usd,
+                    scores=scores,
+                    judge=judge_detail,
                 )
             except (LLMError, EmbeddingError, RerankError, ValueError) as exc:
                 total_ms = round((time.perf_counter() - case_started) * 1000.0, 2)

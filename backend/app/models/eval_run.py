@@ -38,12 +38,17 @@ class EvalRunConfig(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=32, le=8192)
     max_concurrency: int = Field(default=4, ge=1, le=20)
+    judge_enabled: bool = True
+    judge_model: str | None = Field(default=None, max_length=160)
 
     @model_validator(mode="after")
     def validate_weights(self) -> "EvalRunConfig":
-        """Ensure at least one retrieval modality is enabled."""
+        """Ensure at least one retrieval modality is enabled and normalize judge_model."""
         if self.dense_weight + self.bm25_weight <= 0.0:
             raise ValueError("At least one of dense_weight or bm25_weight must be > 0.")
+        if self.judge_model is not None:
+            cleaned_judge = self.judge_model.strip()
+            self.judge_model = cleaned_judge if cleaned_judge else None
         return self
 
 
@@ -57,6 +62,30 @@ class EvalRetrievedChunk(BaseModel):
     content: str
     rrf_score: float = Field(ge=0.0)
     rerank_score: float | None = None
+
+
+class JudgeMetricDetail(BaseModel):
+    """Score and judge rationale for a single LLM-as-a-judge metric."""
+
+    score: float = Field(ge=0.0, le=1.0)
+    reason: str = ""
+    supported_claims: int | None = Field(default=None, ge=0)
+    total_claims: int | None = Field(default=None, ge=0)
+
+
+class EvalCaseJudgeResult(BaseModel):
+    """Structured LLM-as-a-judge evaluation output for a single eval case."""
+
+    judge_provider: str
+    judge_model: str
+    faithfulness: JudgeMetricDetail | None = None
+    answer_relevance: JudgeMetricDetail | None = None
+    context_recall: JudgeMetricDetail | None = None
+    overall_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    judge_latency_ms: float = Field(default=0.0, ge=0.0)
+    judge_tokens: int = Field(default=0, ge=0)
+    judge_cost_usd: float | None = Field(default=None, ge=0.0)
+    error: str | None = None
 
 
 class EvalCaseResult(BaseModel):
@@ -84,6 +113,7 @@ class EvalCaseResult(BaseModel):
     total_tokens: int = Field(default=0, ge=0)
     cost_usd: float | None = Field(default=None, ge=0.0)
     scores: dict[str, float] = Field(default_factory=dict)
+    judge: EvalCaseJudgeResult | None = None
 
 
 class EvalRunCreateRequest(BaseModel):
@@ -158,6 +188,22 @@ class EvalRunTriggerRequest(BaseModel):
             if not cleaned:
                 raise ValueError("Model override must not be blank.")
             self.model = cleaned
+        return self
+
+
+class EvalRunJudgeRequest(BaseModel):
+    """Optional overrides when scoring or re-scoring an existing completed eval run."""
+
+    judge_model: str | None = Field(default=None, max_length=160)
+
+    @model_validator(mode="after")
+    def validate_judge_model(self) -> "EvalRunJudgeRequest":
+        """Strip whitespace from optional judge_model override."""
+        if self.judge_model is not None:
+            cleaned = self.judge_model.strip()
+            if not cleaned:
+                raise ValueError("judge_model override must not be blank.")
+            self.judge_model = cleaned
         return self
 
 

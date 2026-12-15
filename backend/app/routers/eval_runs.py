@@ -11,6 +11,7 @@ from app.models.eval_run import (
     EvalCaseResult,
     EvalRunCreateRequest,
     EvalRunExecuteRequest,
+    EvalRunJudgeRequest,
     EvalRunRecord,
     EvalRunStatus,
     EvalRunTriggerRequest,
@@ -18,6 +19,7 @@ from app.models.eval_run import (
 from app.routers.eval_datasets import get_eval_dataset_store
 from app.routers.search import get_hybrid_search_service
 from app.services.auth import require_auth
+from app.services.eval_judge import EvalJudge, build_eval_judge
 from app.services.eval_runner import (
     EvalDatasetEmptyError,
     EvalDatasetNotFoundError,
@@ -54,6 +56,18 @@ def get_llm_provider(
     return provider
 
 
+def get_eval_judge(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> EvalJudge:
+    """Resolve or lazily initialize the configured LLM-as-a-judge backend."""
+    judge: EvalJudge | None = getattr(request.app.state, "eval_judge", None)
+    if judge is None:
+        judge = build_eval_judge(settings)
+        request.app.state.eval_judge = judge
+    return judge
+
+
 def get_eval_runner_service(
     request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
@@ -61,6 +75,7 @@ def get_eval_runner_service(
     dataset_store: Annotated[EvalDatasetStore, Depends(get_eval_dataset_store)],
     search_service: Annotated[HybridSearchService, Depends(get_hybrid_search_service)],
     llm_provider: Annotated[LLMProvider, Depends(get_llm_provider)],
+    eval_judge: Annotated[EvalJudge, Depends(get_eval_judge)],
 ) -> EvalRunnerService:
     """Resolve or lazily initialize EvalRunnerService synced with current app state."""
     runner = getattr(request.app.state, "eval_runner_service", None)
@@ -68,12 +83,14 @@ def get_eval_runner_service(
         not isinstance(runner, EvalRunnerService)
         or runner.llm_provider is not llm_provider
         or runner.search_service is not search_service
+        or runner.eval_judge is not eval_judge
     ):
         runner = EvalRunnerService(
             run_store=run_store,
             dataset_store=dataset_store,
             search_service=search_service,
             llm_provider=llm_provider,
+            eval_judge=eval_judge,
             default_temperature=settings.llm_temperature,
             default_max_tokens=settings.llm_max_tokens,
             default_max_concurrency=settings.eval_max_concurrency,
@@ -184,6 +201,25 @@ async def cancel_eval_run(
     """Cancel an active queued or running evaluation run within scope."""
     try:
         return await runner.cancel_run(run_id, scope_key=auth.scope_key)
+    except EvalRunnerError as exc:
+        raise _translate_runner_error(exc) from exc
+
+
+@router.post("/{run_id}/judge", response_model=EvalRunRecord)
+async def judge_eval_run(
+    run_id: str,
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    runner: Annotated[EvalRunnerService, Depends(get_eval_runner_service)],
+    payload: Annotated[EvalRunJudgeRequest | None, Body()] = None,
+) -> EvalRunRecord:
+    """Run or re-run LLM-as-a-judge scoring on an existing completed eval run."""
+    opts = payload or EvalRunJudgeRequest()
+    try:
+        return await runner.judge_existing_run(
+            run_id,
+            scope_key=auth.scope_key,
+            judge_model=opts.judge_model,
+        )
     except EvalRunnerError as exc:
         raise _translate_runner_error(exc) from exc
 

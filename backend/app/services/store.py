@@ -414,6 +414,28 @@ class EvalRunStore:
             self._runs[run_id] = updated
             return updated
 
+    def update_scores(
+        self,
+        run_id: str,
+        *,
+        scope_key: str,
+        case_results: list[EvalCaseResult],
+        metrics: dict[str, float],
+    ) -> EvalRunRecord | None:
+        """Update per-case scores/judge details and aggregate metrics on an existing run."""
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None or run.scope_key != scope_key:
+                return None
+            updated = run.model_copy(
+                update={
+                    "case_results": case_results,
+                    "metrics": dict(metrics),
+                }
+            )
+            self._runs[run_id] = updated
+            return updated
+
     def update_status(
         self,
         run_id: str,
