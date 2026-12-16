@@ -73,6 +73,25 @@ class JudgeMetricDetail(BaseModel):
     total_claims: int | None = Field(default=None, ge=0)
 
 
+class EvalCaseRetrievalResult(BaseModel):
+    """Deterministic retrieval diagnostics (MRR, Recall@K, hit rank) for a single case."""
+
+    k: int = Field(ge=1)
+    mrr: float = Field(ge=0.0, le=1.0)
+    recall_at_k: float = Field(ge=0.0, le=1.0)
+    recall_at_1: float = Field(ge=0.0, le=1.0)
+    recall_at_3: float | None = Field(default=None, ge=0.0, le=1.0)
+    recall_at_5: float | None = Field(default=None, ge=0.0, le=1.0)
+    recall_at_10: float | None = Field(default=None, ge=0.0, le=1.0)
+    hit_at_k: float = Field(ge=0.0, le=1.0)
+    precision_at_k: float = Field(ge=0.0, le=1.0)
+    first_hit_rank: int | None = Field(default=None, ge=1)
+    matched_chunk_ids: list[str] = Field(default_factory=list)
+    missed_chunk_ids: list[str] = Field(default_factory=list)
+    expected_count: int = Field(ge=0)
+    retrieved_count: int = Field(ge=0)
+
+
 class EvalCaseJudgeResult(BaseModel):
     """Structured LLM-as-a-judge evaluation output for a single eval case."""
 
@@ -113,6 +132,7 @@ class EvalCaseResult(BaseModel):
     total_tokens: int = Field(default=0, ge=0)
     cost_usd: float | None = Field(default=None, ge=0.0)
     scores: dict[str, float] = Field(default_factory=dict)
+    retrieval: EvalCaseRetrievalResult | None = None
     judge: EvalCaseJudgeResult | None = None
 
 

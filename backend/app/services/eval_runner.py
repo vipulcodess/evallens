@@ -10,6 +10,7 @@ from app.models.eval_dataset import EvalDatasetRecord, GoldenEvalCase
 from app.models.eval_run import (
     EvalCaseJudgeResult,
     EvalCaseResult,
+    EvalCaseRetrievalResult,
     EvalCaseStatus,
     EvalRetrievedChunk,
     EvalRunConfig,
@@ -24,6 +25,7 @@ from app.services.hybrid_search import HybridSearchService
 from app.services.llm import LLMError, LLMProvider
 from app.services.query import build_citation_sources as _build_sources
 from app.services.reranker import RerankError
+from app.services.retrieval_metrics import evaluate_case_retrieval
 from app.services.store import EvalDatasetStore, EvalRunStore
 
 _EMPTY_CORPUS_ANSWER = (
@@ -121,15 +123,38 @@ def compute_run_metrics(results: Sequence[EvalCaseResult]) -> dict[str, float]:
     if known_costs:
         metrics["total_cost_usd"] = round(sum(known_costs), 6)
 
+    effective_scores: list[dict[str, float]] = []
+    for res in completed:
+        case_scores = dict(res.scores)
+        if res.expected_source_chunk_ids and "mrr" not in case_scores:
+            fallback_scores, _ = evaluate_case_retrieval(
+                res.expected_source_chunk_ids,
+                res.retrieved_chunk_ids,
+                top_k=max(1, len(res.retrieved_chunk_ids)),
+            )
+            case_scores = {**fallback_scores, **case_scores}
+        effective_scores.append(case_scores)
+
     for score_key, metric_key in (
+        ("mrr", "mrr"),
+        ("recall_at_k", "recall_at_k"),
+        ("recall_at_1", "recall_at_1"),
+        ("recall_at_3", "recall_at_3"),
+        ("recall_at_5", "recall_at_5"),
+        ("recall_at_10", "recall_at_10"),
+        ("hit_at_k", "hit_at_k"),
         ("faithfulness", "avg_faithfulness"),
         ("answer_relevance", "avg_answer_relevance"),
         ("context_recall", "avg_context_recall"),
         ("judge_overall", "avg_judge_score"),
     ):
-        vals = [res.scores[score_key] for res in completed if score_key in res.scores]
+        vals = [eff[score_key] for eff in effective_scores if score_key in eff]
         if vals:
             metrics[metric_key] = round(_mean(vals), 4)
+
+    retrieval_eval_count = sum(1 for eff in effective_scores if "mrr" in eff)
+    if retrieval_eval_count > 0:
+        metrics["retrieval_eval_cases"] = float(retrieval_eval_count)
 
     judge_tokens = [res.judge.judge_tokens for res in completed if res.judge is not None]
     if any(tokens > 0 for tokens in judge_tokens):
@@ -363,16 +388,27 @@ class EvalRunnerService:
         async def _score_case(case_result: EvalCaseResult) -> EvalCaseResult:
             if case_result.status != EvalCaseStatus.COMPLETED:
                 return case_result
+            retrieval_detail = case_result.retrieval
+            base_scores = dict(case_result.scores)
+            if retrieval_detail is None and case_result.expected_source_chunk_ids:
+                retrieval_scores, retrieval_detail = evaluate_case_retrieval(
+                    case_result.expected_source_chunk_ids,
+                    case_result.retrieved_chunk_ids,
+                    top_k=run.config.top_k,
+                )
+                base_scores = {**retrieval_scores, **base_scores}
             async with semaphore:
                 scores, judge_detail = await self._run_judge(
                     question=case_result.question,
                     generated_answer=case_result.generated_answer,
                     expected_answer=case_result.expected_answer,
                     contexts=[chunk.content for chunk in case_result.retrieved_chunks],
-                    base_scores=case_result.scores,
+                    base_scores=base_scores,
                     judge_model=resolved_judge_model,
                 )
-            return case_result.model_copy(update={"scores": scores, "judge": judge_detail})
+            return case_result.model_copy(
+                update={"scores": scores, "retrieval": retrieval_detail, "judge": judge_detail}
+            )
 
         updated_cases = list(
             await asyncio.gather(*[_score_case(item) for item in run.case_results])
@@ -541,6 +577,9 @@ class EvalRunnerService:
             generation_ms = 0.0
             ttft_ms: float | None = None
             sources: list[CitationSource] = []
+            retrieval_completed = False
+            retrieval_scores: dict[str, float] = {}
+            retrieval_detail: EvalCaseRetrievalResult | None = None
 
             try:
                 retrieval_started = time.perf_counter()
@@ -557,11 +596,18 @@ class EvalRunnerService:
                     rerank_top_n=config.rerank_top_n,
                 )
                 retrieval_ms = round((time.perf_counter() - retrieval_started) * 1000.0, 2)
+                retrieval_completed = True
                 sources = _build_sources(search_response)
+                retrieved_chunk_ids = [src.chunk_id for src in sources]
+                retrieval_scores, retrieval_detail = evaluate_case_retrieval(
+                    case.expected_source_chunk_ids,
+                    retrieved_chunk_ids,
+                    top_k=config.top_k,
+                )
 
                 if not sources:
                     total_ms = round((time.perf_counter() - case_started) * 1000.0, 2)
-                    scores: dict[str, float] = {}
+                    scores = dict(retrieval_scores)
                     judge_detail: EvalCaseJudgeResult | None = None
                     if config.judge_enabled:
                         scores, judge_detail = await self._run_judge(
@@ -569,7 +615,7 @@ class EvalRunnerService:
                             generated_answer=_EMPTY_CORPUS_ANSWER,
                             expected_answer=case.expected_answer,
                             contexts=[],
-                            base_scores={},
+                            base_scores=retrieval_scores,
                             judge_model=config.judge_model,
                         )
                     result = EvalCaseResult(
@@ -583,6 +629,7 @@ class EvalRunnerService:
                         retrieval_latency_ms=retrieval_ms,
                         generation_latency_ms=0.0,
                         scores=scores,
+                        retrieval=retrieval_detail,
                         judge=judge_detail,
                     )
                     self._run_store.record_case_result(run_id, result)
@@ -635,7 +682,7 @@ class EvalRunnerService:
                     if src is not None and src.chunk_id not in cited_chunk_ids:
                         cited_chunk_ids.append(src.chunk_id)
 
-                scores = {}
+                scores = dict(retrieval_scores)
                 judge_detail = None
                 if config.judge_enabled:
                     scores, judge_detail = await self._run_judge(
@@ -643,7 +690,7 @@ class EvalRunnerService:
                         generated_answer=full_answer,
                         expected_answer=case.expected_answer,
                         contexts=[src.content for src in sources],
-                        base_scores={},
+                        base_scores=retrieval_scores,
                         judge_model=config.judge_model,
                     )
 
@@ -655,7 +702,7 @@ class EvalRunnerService:
                     expected_source_chunk_ids=list(case.expected_source_chunk_ids),
                     generated_answer=full_answer,
                     status=EvalCaseStatus.COMPLETED,
-                    retrieved_chunk_ids=[src.chunk_id for src in sources],
+                    retrieved_chunk_ids=retrieved_chunk_ids,
                     retrieved_chunks=_to_retrieved_snapshots(sources),
                     citations=spans,
                     cited_indices=cited_indices,
@@ -670,6 +717,7 @@ class EvalRunnerService:
                     total_tokens=total_tokens,
                     cost_usd=cost_usd,
                     scores=scores,
+                    retrieval=retrieval_detail,
                     judge=judge_detail,
                 )
             except (LLMError, EmbeddingError, RerankError, ValueError) as exc:
@@ -686,6 +734,8 @@ class EvalRunnerService:
                     latency_ms=total_ms,
                     retrieval_latency_ms=retrieval_ms,
                     generation_latency_ms=generation_ms,
+                    scores=dict(retrieval_scores) if retrieval_completed else {},
+                    retrieval=retrieval_detail if retrieval_completed else None,
                 )
 
             self._run_store.record_case_result(run_id, result)

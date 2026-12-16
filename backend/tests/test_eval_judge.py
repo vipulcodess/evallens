@@ -381,9 +381,15 @@ def test_eval_run_api_executes_llm_judge_and_supports_post_hoc_scoring() -> None
         )
         assert unjudged_resp.status_code == 202
         unjudged = unjudged_resp.json()
-        assert unjudged["case_results"][0]["scores"] == {}
+        unjudged_scores = unjudged["case_results"][0]["scores"]
+        for judge_key in ("faithfulness", "answer_relevance", "context_recall", "judge_overall"):
+            assert judge_key not in unjudged_scores
+        assert unjudged_scores["mrr"] == 1.0
+        assert unjudged_scores["recall_at_k"] == 1.0
         assert unjudged["case_results"][0]["judge"] is None
         assert "avg_faithfulness" not in unjudged["metrics"]
+        assert unjudged["metrics"]["mrr"] == 1.0
+        assert unjudged["metrics"]["recall_at_k"] == 1.0
         assert judge_requests == []
 
         # Cross-tenant judge request is rejected with 404.
@@ -425,5 +431,9 @@ def test_eval_run_api_executes_llm_judge_and_supports_post_hoc_scoring() -> None
         assert resilient["status"] == "completed"
         assert resilient["completed_cases"] == 1
         assert resilient["case_results"][0]["generated_answer"] != ""
-        assert resilient["case_results"][0]["scores"] == {}
+        resilient_scores = resilient["case_results"][0]["scores"]
+        for judge_key in ("faithfulness", "answer_relevance", "context_recall", "judge_overall"):
+            assert judge_key not in resilient_scores
+        assert resilient_scores["mrr"] == 1.0
+        assert resilient_scores["recall_at_k"] == 1.0
         assert "judge upstream timeout" in str(resilient["case_results"][0]["judge"]["error"])

@@ -13,7 +13,7 @@
 - [x] **Day 24:** Design golden eval dataset schema (question, expected answer, expected source chunk IDs) and upload/editor UI.
 - [x] **Day 25:** Build async eval runner in FastAPI executing a dataset against any OpenRouter model.
 - [x] **Day 26:** Implement LLM-as-a-judge metrics: Faithfulness (groundedness), Answer Relevance, and Context Recall.
-- [ ] **Day 27:** Add deterministic retrieval metrics (MRR, Recall@K) alongside LLM-judge scores.
+- [x] **Day 27:** Add deterministic retrieval metrics (MRR, Recall@K) alongside LLM-judge scores.
 - [ ] **Day 28:** Persist eval runs and per-question scores in database for historical regression tracking.
 
 ## Week 5: Multi-Model Benchmarking, Tests & Deploy
