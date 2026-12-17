@@ -14,7 +14,7 @@
 - [x] **Day 25:** Build async eval runner in FastAPI executing a dataset against any OpenRouter model.
 - [x] **Day 26:** Implement LLM-as-a-judge metrics: Faithfulness (groundedness), Answer Relevance, and Context Recall.
 - [x] **Day 27:** Add deterministic retrieval metrics (MRR, Recall@K) alongside LLM-judge scores.
-- [ ] **Day 28:** Persist eval runs and per-question scores in database for historical regression tracking.
+- [x] **Day 28:** Persist eval runs and per-question scores in database for historical regression tracking.
 
 ## Week 5: Multi-Model Benchmarking, Tests & Deploy
 - [ ] **Day 29:** Build side-by-side OpenRouter model comparison matrix (accuracy vs. p95 latency vs. cost per 1k queries).

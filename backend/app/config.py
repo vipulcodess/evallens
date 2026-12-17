@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     eval_judge_model: str = ""
     eval_judge_temperature: float = 0.0
     eval_judge_max_tokens: int = 1024
+    eval_db_path: str = "data/evallens.db"
     max_upload_bytes: int = 10 * 1024 * 1024
     default_chunk_size: int = 800
     default_chunk_overlap: int = 150

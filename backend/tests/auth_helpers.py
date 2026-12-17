@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 
+from app.config import Settings
 from app.main import create_app
 from app.services.auth import ClerkJWTVerifier
 
@@ -110,9 +111,9 @@ def auth_headers(
     return {"Authorization": f"Bearer {token}"}
 
 
-def create_authed_app() -> FastAPI:
+def create_authed_app(*, db_path: str = ":memory:") -> FastAPI:
     """Create a FastAPI app configured with the test RSA public key verifier."""
-    app = create_app()
+    app = create_app(settings=Settings(eval_db_path=db_path))
     app.state.clerk_verifier = ClerkJWTVerifier(
         pem_public_key=PUBLIC_KEY_PEM,
         issuer="https://clerk.evallens.test",

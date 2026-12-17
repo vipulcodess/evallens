@@ -8,9 +8,11 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from app.config import Settings, get_settings
 from app.models.auth import AuthContext
 from app.models.eval_run import (
+    EvalCaseHistoryResponse,
     EvalCaseResult,
     EvalRunCreateRequest,
     EvalRunExecuteRequest,
+    EvalRunHistoryResponse,
     EvalRunJudgeRequest,
     EvalRunRecord,
     EvalRunStatus,
@@ -230,14 +232,64 @@ def list_eval_runs(
     store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
     corpus_id: Annotated[str | None, Query()] = None,
     dataset_id: Annotated[str | None, Query()] = None,
+    model: Annotated[str | None, Query()] = None,
     run_status: Annotated[EvalRunStatus | None, Query(alias="status")] = None,
+    limit: Annotated[int | None, Query(ge=1, le=500)] = None,
 ) -> list[EvalRunRecord]:
-    """List evaluation runs within the active user/org scope."""
+    """List persisted evaluation runs within the active user/org scope."""
     return store.list_runs(
         scope_key=auth.scope_key,
         corpus_id=corpus_id,
         dataset_id=dataset_id,
+        model=model,
         status=run_status,
+        limit=limit,
+    )
+
+
+@router.get("/history", response_model=EvalRunHistoryResponse)
+def get_eval_run_history(
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+    dataset_id: Annotated[str | None, Query()] = None,
+    corpus_id: Annotated[str | None, Query()] = None,
+    model: Annotated[str | None, Query()] = None,
+    run_status: Annotated[EvalRunStatus | None, Query(alias="status")] = None,
+    include_incomplete: Annotated[bool, Query()] = False,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> EvalRunHistoryResponse:
+    """Return chronological evaluation run history and metric regression deltas."""
+    return store.get_run_history(
+        scope_key=auth.scope_key,
+        dataset_id=dataset_id,
+        corpus_id=corpus_id,
+        model=model,
+        status=run_status,
+        include_incomplete=include_incomplete,
+        limit=limit,
+    )
+
+
+@router.get("/cases/{case_id}/history", response_model=EvalCaseHistoryResponse)
+def get_eval_case_history(
+    case_id: str,
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+    dataset_id: Annotated[str | None, Query()] = None,
+    corpus_id: Annotated[str | None, Query()] = None,
+    model: Annotated[str | None, Query()] = None,
+    metric: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> EvalCaseHistoryResponse:
+    """Return chronological per-question scores and deltas across persisted runs."""
+    return store.get_case_history(
+        case_id,
+        scope_key=auth.scope_key,
+        dataset_id=dataset_id,
+        corpus_id=corpus_id,
+        model=model,
+        metric=metric,
+        limit=limit,
     )
 
 

@@ -450,6 +450,8 @@ def test_eval_runs_are_user_and_org_scoped() -> None:
         ("POST", "/api/eval-datasets"),
         ("POST", "/api/eval-datasets/import"),
         ("GET", "/api/eval-runs"),
+        ("GET", "/api/eval-runs/history"),
+        ("GET", "/api/eval-runs/cases/case_1/history"),
         ("POST", "/api/eval-runs"),
         ("POST", "/api/eval-runs/execute"),
         ("POST", "/api/eval-runs/run_1/execute"),

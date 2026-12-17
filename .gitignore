@@ -16,3 +16,7 @@ __pycache__/
 .DS_Store
 *.tsbuildinfo
 next-env.d.ts
+*.db
+*.db-wal
+*.db-shm
+data/

@@ -169,18 +169,82 @@ export interface QueryRequestPayload {
   rerank?: boolean;
 }
 
+export type EvalRunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
 export interface EvalRunRecord {
   id: string;
   name: string;
   corpus_id: string;
   dataset_id: string | null;
   model: string;
-  status: "queued" | "running" | "completed" | "failed";
+  provider?: string | null;
+  status: EvalRunStatus;
   scope_key: string;
   created_by: string;
   org_id: string | null;
+  total_cases?: number;
+  completed_cases?: number;
+  failed_cases?: number;
   metrics: Record<string, number>;
   created_at: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface EvalRunHistoryPoint {
+  run_id: string;
+  name: string;
+  corpus_id: string;
+  dataset_id: string | null;
+  model: string;
+  provider: string | null;
+  status: EvalRunStatus;
+  total_cases: number;
+  completed_cases: number;
+  failed_cases: number;
+  metrics: Record<string, number>;
+  metric_deltas: Record<string, number>;
+  regressed_metrics: string[];
+  improved_metrics: string[];
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface EvalRunHistoryResponse {
+  dataset_id: string | null;
+  corpus_id: string | null;
+  model: string | null;
+  total_runs: number;
+  runs: EvalRunHistoryPoint[];
+  latest_run_id: string | null;
+  previous_run_id: string | null;
+  regressed_cases_count: number;
+  improved_cases_count: number;
+}
+
+export interface EvalCaseHistoryEntry {
+  run_id: string;
+  run_name: string;
+  dataset_id: string | null;
+  corpus_id: string;
+  model: string;
+  status: "completed" | "failed";
+  scores: Record<string, number>;
+  score_deltas: Record<string, number>;
+  regressed_metrics: string[];
+  improved_metrics: string[];
+  latency_ms: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  recorded_at: string;
+}
+
+export interface EvalCaseHistoryResponse {
+  case_id: string;
+  question: string | null;
+  total_entries: number;
+  entries: EvalCaseHistoryEntry[];
 }
 
 export interface GoldenEvalCaseInput {
@@ -415,6 +479,65 @@ export async function listEvalRuns(
   const query = corpusId ? `?corpus_id=${encodeURIComponent(corpusId)}` : "";
   return authenticatedFetch<EvalRunRecord[]>(
     `/api/eval-runs${query}`,
+    token,
+    { method: "GET" },
+    baseUrl
+  );
+}
+
+export interface EvalRunHistoryParams {
+  datasetId?: string;
+  corpusId?: string;
+  model?: string;
+  status?: EvalRunStatus;
+  includeIncomplete?: boolean;
+  limit?: number;
+}
+
+export async function fetchEvalRunHistory(
+  params: EvalRunHistoryParams = {},
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<EvalRunHistoryResponse> {
+  const search = new URLSearchParams();
+  if (params.datasetId) search.set("dataset_id", params.datasetId);
+  if (params.corpusId) search.set("corpus_id", params.corpusId);
+  if (params.model) search.set("model", params.model);
+  if (params.status) search.set("status", params.status);
+  if (params.includeIncomplete) search.set("include_incomplete", "true");
+  if (params.limit !== undefined) search.set("limit", String(params.limit));
+  const query = search.toString();
+  return authenticatedFetch<EvalRunHistoryResponse>(
+    `/api/eval-runs/history${query ? `?${query}` : ""}`,
+    token,
+    { method: "GET" },
+    baseUrl
+  );
+}
+
+export interface EvalCaseHistoryParams {
+  datasetId?: string;
+  corpusId?: string;
+  model?: string;
+  metric?: string;
+  limit?: number;
+}
+
+export async function fetchEvalCaseHistory(
+  caseId: string,
+  params: EvalCaseHistoryParams = {},
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<EvalCaseHistoryResponse> {
+  const search = new URLSearchParams();
+  if (params.datasetId) search.set("dataset_id", params.datasetId);
+  if (params.corpusId) search.set("corpus_id", params.corpusId);
+  if (params.model) search.set("model", params.model);
+  if (params.metric) search.set("metric", params.metric);
+  if (params.limit !== undefined) search.set("limit", String(params.limit));
+  const query = search.toString();
+  return authenticatedFetch<EvalCaseHistoryResponse>(
+    `/api/eval-runs/cases/${encodeURIComponent(caseId)}/history${query ? `?${query}` : ""}`,
     token,
     { method: "GET" },
     baseUrl

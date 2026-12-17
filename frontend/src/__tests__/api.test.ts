@@ -5,6 +5,8 @@ import {
   deleteDocument,
   deleteEvalDataset,
   fetchAuthMe,
+  fetchEvalCaseHistory,
+  fetchEvalRunHistory,
   getDocument,
   getEvalDataset,
   importEvalDataset,
@@ -355,5 +357,59 @@ describe("authenticated API client helpers", () => {
 
     await deleteEvalDataset("ds_1", "jwt_1", "http://api.test");
     expect(fetchSpy).toHaveBeenCalledTimes(6);
+  });
+
+  it("fetches eval run history and per-question score history", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("/api/eval-runs/history")) {
+          return new Response(
+            JSON.stringify({
+              dataset_id: "ds_1",
+              corpus_id: null,
+              model: "openai/gpt-4o-mini",
+              total_runs: 1,
+              runs: [],
+              latest_run_id: "eval_1",
+              previous_run_id: null,
+              regressed_cases_count: 0,
+              improved_cases_count: 0,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            case_id: "case_1",
+            question: "What is RRF?",
+            total_entries: 1,
+            entries: [],
+          }),
+          { status: 200 }
+        );
+      });
+
+    const runHistory = await fetchEvalRunHistory(
+      { datasetId: "ds_1", model: "openai/gpt-4o-mini", limit: 10 },
+      "jwt_1",
+      "http://api.test"
+    );
+    expect(runHistory.latest_run_id).toBe("eval_1");
+
+    const caseHistory = await fetchEvalCaseHistory(
+      "case_1",
+      { datasetId: "ds_1", metric: "faithfulness" },
+      "jwt_1",
+      "http://api.test"
+    );
+    expect(caseHistory.case_id).toBe("case_1");
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(
+      "http://api.test/api/eval-runs/history?dataset_id=ds_1&model=openai%2Fgpt-4o-mini&limit=10"
+    );
+    expect(fetchSpy.mock.calls[1]?.[0]).toBe(
+      "http://api.test/api/eval-runs/cases/case_1/history?dataset_id=ds_1&metric=faithfulness"
+    );
   });
 });

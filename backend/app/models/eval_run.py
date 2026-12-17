@@ -250,3 +250,67 @@ class EvalRunRecord(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     started_at: datetime | None = None
     completed_at: datetime | None = None
+
+
+class EvalRunHistoryPoint(BaseModel):
+    """Historical evaluation run summary with metric deltas vs. the prior run."""
+
+    run_id: str
+    name: str
+    corpus_id: str
+    dataset_id: str | None = None
+    model: str
+    provider: str | None = None
+    status: EvalRunStatus
+    total_cases: int = Field(default=0, ge=0)
+    completed_cases: int = Field(default=0, ge=0)
+    failed_cases: int = Field(default=0, ge=0)
+    metrics: dict[str, float] = Field(default_factory=dict)
+    metric_deltas: dict[str, float] = Field(default_factory=dict)
+    regressed_metrics: list[str] = Field(default_factory=list)
+    improved_metrics: list[str] = Field(default_factory=list)
+    created_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class EvalRunHistoryResponse(BaseModel):
+    """Chronological run timeline and regression summary for historical tracking."""
+
+    dataset_id: str | None = None
+    corpus_id: str | None = None
+    model: str | None = None
+    total_runs: int = Field(default=0, ge=0)
+    runs: list[EvalRunHistoryPoint] = Field(default_factory=list)
+    latest_run_id: str | None = None
+    previous_run_id: str | None = None
+    regressed_cases_count: int = Field(default=0, ge=0)
+    improved_cases_count: int = Field(default=0, ge=0)
+
+
+class EvalCaseHistoryEntry(BaseModel):
+    """Single historical execution and score snapshot for one golden test case."""
+
+    run_id: str
+    run_name: str
+    dataset_id: str | None = None
+    corpus_id: str
+    model: str
+    status: EvalCaseStatus
+    scores: dict[str, float] = Field(default_factory=dict)
+    score_deltas: dict[str, float] = Field(default_factory=dict)
+    regressed_metrics: list[str] = Field(default_factory=list)
+    improved_metrics: list[str] = Field(default_factory=list)
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    total_tokens: int = Field(default=0, ge=0)
+    cost_usd: float | None = None
+    recorded_at: datetime
+
+
+class EvalCaseHistoryResponse(BaseModel):
+    """Chronological per-question score history across persisted evaluation runs."""
+
+    case_id: str
+    question: str | None = None
+    total_entries: int = Field(default=0, ge=0)
+    entries: list[EvalCaseHistoryEntry] = Field(default_factory=list)
