@@ -4,9 +4,11 @@ import {
   createEvalDataset,
   deleteDocument,
   deleteEvalDataset,
+  executeModelBenchmark,
   fetchAuthMe,
   fetchEvalCaseHistory,
   fetchEvalRunHistory,
+  fetchModelComparison,
   getDocument,
   getEvalDataset,
   importEvalDataset,
@@ -411,5 +413,70 @@ describe("authenticated API client helpers", () => {
     expect(fetchSpy.mock.calls[1]?.[0]).toBe(
       "http://api.test/api/eval-runs/cases/case_1/history?dataset_id=ds_1&metric=faithfulness"
     );
+  });
+
+  it("fetches model comparison matrix and executes multi-model benchmarks", async () => {
+    const sampleMatrix = {
+      dataset_id: "ds_1",
+      corpus_id: null,
+      aggregation: "latest",
+      sort_by: "accuracy",
+      models: [],
+      summary: {
+        total_models: 0,
+        total_runs_analyzed: 0,
+        best_accuracy_model: null,
+        fastest_p95_model: null,
+        lowest_cost_model: null,
+        best_value_model: null,
+        pareto_optimal_models: [],
+      },
+      catalog_models: [],
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url.includes("/api/eval-runs/compare/execute") && init?.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              dataset_id: "ds_1",
+              models: ["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet"],
+              runs: [],
+              comparison: sampleMatrix,
+            }),
+            { status: 202 }
+          );
+        }
+        return new Response(JSON.stringify(sampleMatrix), { status: 200 });
+      });
+
+    const matrix = await fetchModelComparison(
+      {
+        datasetId: "ds_1",
+        models: ["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet"],
+        aggregation: "average",
+        sortBy: "cost_per_1k",
+      },
+      "jwt_1",
+      "http://api.test"
+    );
+    expect(matrix.dataset_id).toBe("ds_1");
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(
+      "http://api.test/api/eval-runs/compare?dataset_id=ds_1&models=openai%2Fgpt-4o-mini&models=anthropic%2Fclaude-3.5-sonnet&aggregation=average&sort_by=cost_per_1k"
+    );
+
+    const bench = await executeModelBenchmark(
+      {
+        dataset_id: "ds_1",
+        models: ["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet"],
+        wait: true,
+      },
+      "jwt_1",
+      "http://api.test"
+    );
+    expect(bench.models).toEqual(["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet"]);
+    expect(fetchSpy.mock.calls[1]?.[0]).toBe("http://api.test/api/eval-runs/compare/execute");
   });
 });

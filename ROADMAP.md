@@ -17,7 +17,7 @@
 - [x] **Day 28:** Persist eval runs and per-question scores in database for historical regression tracking.
 
 ## Week 5: Multi-Model Benchmarking, Tests & Deploy
-- [ ] **Day 29:** Build side-by-side OpenRouter model comparison matrix (accuracy vs. p95 latency vs. cost per 1k queries).
+- [x] **Day 29:** Build side-by-side OpenRouter model comparison matrix (accuracy vs. p95 latency vs. cost per 1k queries).
 - [ ] **Day 30:** Add run-to-run diff view highlighting improved and regressed test cases.
 - [ ] **Day 31:** Add exportable Markdown/JSON benchmark reports.
 - [ ] **Day 32:** Write comprehensive tests for chunking, RRF fusion, citation parsing, and eval scoring.

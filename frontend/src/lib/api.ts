@@ -247,6 +247,102 @@ export interface EvalCaseHistoryResponse {
   entries: EvalCaseHistoryEntry[];
 }
 
+export type ComparisonAggregation = "latest" | "average";
+
+export type ComparisonSortBy = "accuracy" | "p95_latency" | "cost_per_1k" | "value";
+
+export type CostSource = "measured" | "estimated" | "unavailable";
+
+export interface OpenRouterModelCatalogEntry {
+  model: string;
+  label: string;
+  provider_family: string;
+  prompt_cost_per_1m_usd: number;
+  completion_cost_per_1m_usd: number;
+  context_window: number | null;
+}
+
+export interface ModelComparisonRow {
+  model: string;
+  provider: string | null;
+  run_count: number;
+  run_ids: string[];
+  latest_run_id: string;
+  latest_run_name: string;
+  latest_run_at: string;
+  dataset_id: string | null;
+  corpus_id: string | null;
+  total_cases: number;
+  completed_cases: number;
+  failed_cases: number;
+  completion_rate: number;
+  accuracy_score: number | null;
+  accuracy_pct: number | null;
+  accuracy_source: string | null;
+  avg_faithfulness: number | null;
+  avg_answer_relevance: number | null;
+  avg_context_recall: number | null;
+  mrr: number | null;
+  recall_at_k: number | null;
+  citation_coverage_rate: number | null;
+  invalid_citation_rate: number | null;
+  avg_latency_ms: number;
+  p95_latency_ms: number;
+  avg_ttft_ms: number | null;
+  avg_prompt_tokens: number;
+  avg_completion_tokens: number;
+  avg_tokens_per_case: number;
+  total_cost_usd: number | null;
+  avg_cost_per_query_usd: number | null;
+  cost_per_1k_queries_usd: number | null;
+  cost_source: CostSource;
+  value_score: number | null;
+  is_pareto_optimal: boolean;
+  badges: string[];
+}
+
+export interface ModelComparisonSummary {
+  total_models: number;
+  total_runs_analyzed: number;
+  best_accuracy_model: string | null;
+  fastest_p95_model: string | null;
+  lowest_cost_model: string | null;
+  best_value_model: string | null;
+  pareto_optimal_models: string[];
+}
+
+export interface ModelComparisonMatrixResponse {
+  dataset_id: string | null;
+  corpus_id: string | null;
+  aggregation: ComparisonAggregation;
+  sort_by: ComparisonSortBy;
+  models: ModelComparisonRow[];
+  summary: ModelComparisonSummary;
+  catalog_models: OpenRouterModelCatalogEntry[];
+}
+
+export interface ModelBenchmarkExecutePayload {
+  dataset_id: string;
+  models: string[];
+  corpus_id?: string | null;
+  name_prefix?: string | null;
+  config?: {
+    top_k?: number;
+    rerank?: boolean;
+    judge_enabled?: boolean;
+    judge_model?: string | null;
+    max_concurrency?: number;
+  };
+  wait?: boolean;
+}
+
+export interface ModelBenchmarkExecuteResponse {
+  dataset_id: string;
+  models: string[];
+  runs: EvalRunRecord[];
+  comparison: ModelComparisonMatrixResponse | null;
+}
+
 export interface GoldenEvalCaseInput {
   id?: string | null;
   question: string;
@@ -472,7 +568,7 @@ export async function deleteDocument(
 }
 
 export async function listEvalRuns(
-  token: string,
+  token: string | null = null,
   corpusId?: string,
   baseUrl: string = getApiBaseUrl()
 ): Promise<EvalRunRecord[]> {
@@ -481,6 +577,74 @@ export async function listEvalRuns(
     `/api/eval-runs${query}`,
     token,
     { method: "GET" },
+    baseUrl
+  );
+}
+
+export async function getEvalRun(
+  runId: string,
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<EvalRunRecord> {
+  return authenticatedFetch<EvalRunRecord>(
+    `/api/eval-runs/${encodeURIComponent(runId)}`,
+    token,
+    { method: "GET" },
+    baseUrl
+  );
+}
+
+export interface ModelComparisonParams {
+  datasetId?: string;
+  corpusId?: string;
+  models?: string[];
+  runIds?: string[];
+  aggregation?: ComparisonAggregation;
+  sortBy?: ComparisonSortBy;
+}
+
+export async function fetchModelComparison(
+  params: ModelComparisonParams = {},
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<ModelComparisonMatrixResponse> {
+  const search = new URLSearchParams();
+  if (params.datasetId) search.set("dataset_id", params.datasetId);
+  if (params.corpusId) search.set("corpus_id", params.corpusId);
+  if (params.models && params.models.length > 0) {
+    for (const model of params.models) {
+      search.append("models", model);
+    }
+  }
+  if (params.runIds && params.runIds.length > 0) {
+    for (const runId of params.runIds) {
+      search.append("run_ids", runId);
+    }
+  }
+  if (params.aggregation) search.set("aggregation", params.aggregation);
+  if (params.sortBy) search.set("sort_by", params.sortBy);
+  const query = search.toString();
+  return authenticatedFetch<ModelComparisonMatrixResponse>(
+    `/api/eval-runs/compare${query ? `?${query}` : ""}`,
+    token,
+    { method: "GET" },
+    baseUrl
+  );
+}
+
+export async function executeModelBenchmark(
+  payload: ModelBenchmarkExecutePayload,
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<ModelBenchmarkExecuteResponse> {
+  return authenticatedFetch<ModelBenchmarkExecuteResponse>(
+    "/api/eval-runs/compare/execute",
+    token,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
     baseUrl
   );
 }

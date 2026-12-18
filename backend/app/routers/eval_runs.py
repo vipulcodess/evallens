@@ -1,5 +1,6 @@
 """User/organization-scoped evaluation run and async execution API endpoints."""
 
+import asyncio
 import contextlib
 from typing import Annotated
 
@@ -8,6 +9,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from app.config import Settings, get_settings
 from app.models.auth import AuthContext
 from app.models.eval_run import (
+    ComparisonAggregation,
+    ComparisonSortBy,
     EvalCaseHistoryResponse,
     EvalCaseResult,
     EvalRunCreateRequest,
@@ -17,6 +20,9 @@ from app.models.eval_run import (
     EvalRunRecord,
     EvalRunStatus,
     EvalRunTriggerRequest,
+    ModelBenchmarkExecuteRequest,
+    ModelBenchmarkExecuteResponse,
+    ModelComparisonMatrixResponse,
 )
 from app.routers.eval_datasets import get_eval_dataset_store
 from app.routers.search import get_hybrid_search_service
@@ -32,6 +38,7 @@ from app.services.eval_runner import (
 )
 from app.services.hybrid_search import HybridSearchService
 from app.services.llm import LLMProvider, build_llm_provider
+from app.services.model_comparison import build_model_comparison_matrix
 from app.services.store import EvalDatasetStore, EvalRunStore
 
 router = APIRouter(prefix="/api/eval-runs", tags=["eval-runs"])
@@ -167,6 +174,105 @@ async def execute_eval_run(
         )
     except (EvalDatasetNotFoundError, EvalDatasetEmptyError, EvalRunnerError) as exc:
         raise _translate_runner_error(exc) from exc
+
+
+def _split_csv_params(values: list[str] | None) -> list[str] | None:
+    """Expand optional repeated or comma-separated query parameters."""
+    if not values:
+        return None
+    parsed: list[str] = []
+    for item in values:
+        for part in item.split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned not in parsed:
+                parsed.append(cleaned)
+    return parsed or None
+
+
+@router.get("/compare", response_model=ModelComparisonMatrixResponse)
+def compare_eval_models(
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+    dataset_id: Annotated[str | None, Query()] = None,
+    corpus_id: Annotated[str | None, Query()] = None,
+    models: Annotated[list[str] | None, Query()] = None,
+    run_ids: Annotated[list[str] | None, Query()] = None,
+    aggregation: Annotated[ComparisonAggregation, Query()] = ComparisonAggregation.LATEST,
+    sort_by: Annotated[ComparisonSortBy, Query()] = ComparisonSortBy.ACCURACY,
+) -> ModelComparisonMatrixResponse:
+    """Build a side-by-side OpenRouter model comparison matrix (accuracy vs. p95 vs. cost/1k)."""
+    scoped_runs = store.list_runs(
+        scope_key=auth.scope_key,
+        corpus_id=corpus_id,
+        dataset_id=dataset_id,
+    )
+    return build_model_comparison_matrix(
+        scoped_runs,
+        dataset_id=dataset_id,
+        corpus_id=corpus_id,
+        models=_split_csv_params(models),
+        run_ids=_split_csv_params(run_ids),
+        aggregation=aggregation,
+        sort_by=sort_by,
+    )
+
+
+@router.post(
+    "/compare/execute",
+    response_model=ModelBenchmarkExecuteResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def execute_model_comparison_benchmark(
+    payload: ModelBenchmarkExecuteRequest,
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    runner: Annotated[EvalRunnerService, Depends(get_eval_runner_service)],
+    store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+) -> ModelBenchmarkExecuteResponse:
+    """Launch parallel evaluation runs across multiple OpenRouter models for comparison."""
+    try:
+        coros = [
+            runner.start_run(
+                dataset_id=payload.dataset_id,
+                name=(
+                    f"{payload.name_prefix} · {model_name}"
+                    if payload.name_prefix
+                    else None
+                ),
+                corpus_id=payload.corpus_id,
+                model=model_name,
+                config=payload.config,
+                scope_key=auth.scope_key,
+                created_by=auth.user_id,
+                org_id=auth.org_id,
+                wait=payload.wait,
+            )
+            for model_name in payload.models
+        ]
+        runs = list(await asyncio.gather(*coros))
+    except (EvalDatasetNotFoundError, EvalDatasetEmptyError, EvalRunnerError) as exc:
+        raise _translate_runner_error(exc) from exc
+
+    comparison: ModelComparisonMatrixResponse | None = None
+    if payload.wait:
+        scoped_runs = store.list_runs(
+            scope_key=auth.scope_key,
+            dataset_id=payload.dataset_id,
+            corpus_id=payload.corpus_id,
+        )
+        comparison = build_model_comparison_matrix(
+            scoped_runs,
+            dataset_id=payload.dataset_id,
+            corpus_id=payload.corpus_id,
+            models=payload.models,
+            run_ids=[r.id for r in runs],
+        )
+
+    return ModelBenchmarkExecuteResponse(
+        dataset_id=payload.dataset_id,
+        models=payload.models,
+        runs=runs,
+        comparison=comparison,
+    )
 
 
 @router.post(

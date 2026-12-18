@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { EvalDatasetEditor } from "@/components/EvalDatasetEditor";
+import { ModelComparisonMatrix } from "@/components/ModelComparisonMatrix";
 import { SplitPaneWorkspace } from "@/components/SplitPaneWorkspace";
 
-type StudioTab = "workspace" | "datasets";
+type StudioTab = "workspace" | "datasets" | "comparison";
 
 export function StudioWorkspace() {
   const [activeTab, setActiveTab] = useState<StudioTab>("workspace");
@@ -42,9 +43,24 @@ export function StudioWorkspace() {
         >
           Golden Eval Datasets
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "comparison"}
+          onClick={() => setActiveTab("comparison")}
+          className={
+            activeTab === "comparison"
+              ? "rounded-lg bg-zinc-800 px-3.5 py-1.5 text-xs font-medium text-zinc-50"
+              : "rounded-lg px-3.5 py-1.5 text-xs font-medium text-zinc-400 transition hover:text-zinc-200"
+          }
+        >
+          Model Comparison
+        </button>
       </div>
 
-      {activeTab === "workspace" ? <SplitPaneWorkspace /> : <EvalDatasetEditor />}
+      {activeTab === "workspace" && <SplitPaneWorkspace />}
+      {activeTab === "datasets" && <EvalDatasetEditor />}
+      {activeTab === "comparison" && <ModelComparisonMatrix />}
     </div>
   );
 }

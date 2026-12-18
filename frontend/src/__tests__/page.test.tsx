@@ -77,5 +77,10 @@ describe("HomePage", () => {
     await waitFor(() => {
       expect(screen.getByTestId("eval-dataset-editor")).toBeInTheDocument();
     });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Model Comparison" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("model-comparison-matrix")).toBeInTheDocument();
+    });
   });
 });
