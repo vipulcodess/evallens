@@ -343,6 +343,128 @@ export interface ModelBenchmarkExecuteResponse {
   comparison: ModelComparisonMatrixResponse | null;
 }
 
+export type EvalCaseDiffStatus =
+  | "improved"
+  | "regressed"
+  | "mixed"
+  | "unchanged"
+  | "added"
+  | "removed";
+
+export interface EvalRunDiffSummaryMeta {
+  run_id: string;
+  name: string;
+  corpus_id: string;
+  dataset_id: string | null;
+  model: string;
+  provider: string | null;
+  status: EvalRunStatus;
+  total_cases: number;
+  completed_cases: number;
+  failed_cases: number;
+  metrics: Record<string, number>;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface JudgeMetricDetail {
+  score: number;
+  reason: string;
+  supported_claims?: number | null;
+  total_claims?: number | null;
+}
+
+export interface EvalCaseJudgeResult {
+  judge_provider: string;
+  judge_model: string;
+  faithfulness?: JudgeMetricDetail | null;
+  answer_relevance?: JudgeMetricDetail | null;
+  context_recall?: JudgeMetricDetail | null;
+  overall_score?: number | null;
+  judge_latency_ms: number;
+  judge_tokens: number;
+  judge_cost_usd?: number | null;
+  error?: string | null;
+}
+
+export interface EvalCaseRetrievalResult {
+  k: number;
+  mrr: number;
+  recall_at_k: number;
+  recall_at_1: number;
+  recall_at_3?: number | null;
+  recall_at_5?: number | null;
+  recall_at_10?: number | null;
+  hit_at_k: number;
+  precision_at_k: number;
+  first_hit_rank?: number | null;
+  matched_chunk_ids: string[];
+  missed_chunk_ids: string[];
+  expected_count: number;
+  retrieved_count: number;
+}
+
+export interface EvalCaseDiffItem {
+  case_id: string;
+  question: string;
+  expected_answer: string;
+  change_status: EvalCaseDiffStatus;
+  change_reason: string;
+  base_status: "completed" | "failed" | null;
+  target_status: "completed" | "failed" | null;
+  base_answer: string | null;
+  target_answer: string | null;
+  base_error: string | null;
+  target_error: string | null;
+  base_scores: Record<string, number>;
+  target_scores: Record<string, number>;
+  score_deltas: Record<string, number>;
+  net_score_delta: number | null;
+  improved_metrics: string[];
+  regressed_metrics: string[];
+  base_latency_ms: number | null;
+  target_latency_ms: number | null;
+  latency_delta_ms: number | null;
+  base_tokens: number | null;
+  target_tokens: number | null;
+  tokens_delta: number | null;
+  base_cost_usd: number | null;
+  target_cost_usd: number | null;
+  cost_delta_usd: number | null;
+  base_cited_indices: number[];
+  target_cited_indices: number[];
+  base_retrieved_chunk_ids: string[];
+  target_retrieved_chunk_ids: string[];
+  base_judge?: EvalCaseJudgeResult | null;
+  target_judge?: EvalCaseJudgeResult | null;
+  base_retrieval?: EvalCaseRetrievalResult | null;
+  target_retrieval?: EvalCaseRetrievalResult | null;
+}
+
+export interface EvalRunDiffCounts {
+  total_cases: number;
+  matched_cases: number;
+  improved_cases: number;
+  regressed_cases: number;
+  mixed_cases: number;
+  unchanged_cases: number;
+  added_cases: number;
+  removed_cases: number;
+}
+
+export interface EvalRunDiffResponse {
+  base_run: EvalRunDiffSummaryMeta;
+  target_run: EvalRunDiffSummaryMeta;
+  primary_metric: string | null;
+  available_metrics: string[];
+  metric_deltas: Record<string, number>;
+  improved_metrics: string[];
+  regressed_metrics: string[];
+  counts: EvalRunDiffCounts;
+  cases: EvalCaseDiffItem[];
+}
+
 export interface GoldenEvalCaseInput {
   id?: string | null;
   question: string;
@@ -588,6 +710,35 @@ export async function getEvalRun(
 ): Promise<EvalRunRecord> {
   return authenticatedFetch<EvalRunRecord>(
     `/api/eval-runs/${encodeURIComponent(runId)}`,
+    token,
+    { method: "GET" },
+    baseUrl
+  );
+}
+
+export interface EvalRunDiffParams {
+  baseRunId: string;
+  targetRunId: string;
+  primaryMetric?: string;
+  changeFilter?: EvalCaseDiffStatus;
+}
+
+export async function fetchEvalRunDiff(
+  params: EvalRunDiffParams,
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<EvalRunDiffResponse> {
+  const search = new URLSearchParams();
+  search.set("base_run_id", params.baseRunId);
+  search.set("target_run_id", params.targetRunId);
+  if (params.primaryMetric) {
+    search.set("primary_metric", params.primaryMetric);
+  }
+  if (params.changeFilter) {
+    search.set("change_filter", params.changeFilter);
+  }
+  return authenticatedFetch<EvalRunDiffResponse>(
+    `/api/eval-runs/diff?${search.toString()}`,
     token,
     { method: "GET" },
     baseUrl

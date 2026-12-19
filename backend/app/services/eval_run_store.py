@@ -153,7 +153,7 @@ def _iso_to_dt(value: str | None) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
-def _compute_metric_deltas(
+def compute_metric_deltas(
     current: dict[str, float],
     previous: dict[str, float] | None,
 ) -> tuple[dict[str, float], list[str], list[str]]:
@@ -184,6 +184,9 @@ def _compute_metric_deltas(
                 improved.append(key)
 
     return deltas, regressed, improved
+
+
+_compute_metric_deltas = compute_metric_deltas
 
 
 class EvalRunStore:

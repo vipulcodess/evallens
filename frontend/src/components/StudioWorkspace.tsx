@@ -3,9 +3,10 @@
 import { useState } from "react";
 import { EvalDatasetEditor } from "@/components/EvalDatasetEditor";
 import { ModelComparisonMatrix } from "@/components/ModelComparisonMatrix";
+import { RunDiffView } from "@/components/RunDiffView";
 import { SplitPaneWorkspace } from "@/components/SplitPaneWorkspace";
 
-type StudioTab = "workspace" | "datasets" | "comparison";
+type StudioTab = "workspace" | "datasets" | "comparison" | "diff";
 
 export function StudioWorkspace() {
   const [activeTab, setActiveTab] = useState<StudioTab>("workspace");
@@ -56,11 +57,25 @@ export function StudioWorkspace() {
         >
           Model Comparison
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "diff"}
+          onClick={() => setActiveTab("diff")}
+          className={
+            activeTab === "diff"
+              ? "rounded-lg bg-zinc-800 px-3.5 py-1.5 text-xs font-medium text-zinc-50"
+              : "rounded-lg px-3.5 py-1.5 text-xs font-medium text-zinc-400 transition hover:text-zinc-200"
+          }
+        >
+          Run Diff
+        </button>
       </div>
 
       {activeTab === "workspace" && <SplitPaneWorkspace />}
       {activeTab === "datasets" && <EvalDatasetEditor />}
       {activeTab === "comparison" && <ModelComparisonMatrix />}
+      {activeTab === "diff" && <RunDiffView />}
     </div>
   );
 }

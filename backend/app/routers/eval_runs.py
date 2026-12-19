@@ -11,9 +11,11 @@ from app.models.auth import AuthContext
 from app.models.eval_run import (
     ComparisonAggregation,
     ComparisonSortBy,
+    EvalCaseDiffStatus,
     EvalCaseHistoryResponse,
     EvalCaseResult,
     EvalRunCreateRequest,
+    EvalRunDiffResponse,
     EvalRunExecuteRequest,
     EvalRunHistoryResponse,
     EvalRunJudgeRequest,
@@ -39,6 +41,7 @@ from app.services.eval_runner import (
 from app.services.hybrid_search import HybridSearchService
 from app.services.llm import LLMProvider, build_llm_provider
 from app.services.model_comparison import build_model_comparison_matrix
+from app.services.run_diff import build_eval_run_diff
 from app.services.store import EvalDatasetStore, EvalRunStore
 
 router = APIRouter(prefix="/api/eval-runs", tags=["eval-runs"])
@@ -396,6 +399,36 @@ def get_eval_case_history(
         model=model,
         metric=metric,
         limit=limit,
+    )
+
+
+@router.get("/diff", response_model=EvalRunDiffResponse)
+def diff_eval_runs(
+    base_run_id: Annotated[str, Query(min_length=1)],
+    target_run_id: Annotated[str, Query(min_length=1)],
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+    primary_metric: Annotated[str | None, Query()] = None,
+    change_filter: Annotated[EvalCaseDiffStatus | None, Query()] = None,
+) -> EvalRunDiffResponse:
+    """Compare two scoped eval runs case-by-case for improvements and regressions."""
+    base_run = store.get(base_run_id.strip(), scope_key=auth.scope_key)
+    if base_run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Base eval run '{base_run_id}' not found.",
+        )
+    target_run = store.get(target_run_id.strip(), scope_key=auth.scope_key)
+    if target_run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Target eval run '{target_run_id}' not found.",
+        )
+    return build_eval_run_diff(
+        base_run,
+        target_run,
+        primary_metric=primary_metric,
+        change_filter=change_filter,
     )
 
 

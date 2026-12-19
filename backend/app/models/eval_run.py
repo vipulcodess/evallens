@@ -461,3 +461,99 @@ class ModelBenchmarkExecuteResponse(BaseModel):
     models: list[str] = Field(default_factory=list)
     runs: list[EvalRunRecord] = Field(default_factory=list)
     comparison: ModelComparisonMatrixResponse | None = None
+
+
+class EvalCaseDiffStatus(StrEnum):
+    """Per-case regression/improvement classification between two eval runs."""
+
+    IMPROVED = "improved"
+    REGRESSED = "regressed"
+    MIXED = "mixed"
+    UNCHANGED = "unchanged"
+    ADDED = "added"
+    REMOVED = "removed"
+
+
+class EvalRunDiffSummaryMeta(BaseModel):
+    """Compact metadata snapshot for one side of a run-to-run comparison."""
+
+    run_id: str
+    name: str
+    corpus_id: str
+    dataset_id: str | None = None
+    model: str
+    provider: str | None = None
+    status: EvalRunStatus
+    total_cases: int = Field(default=0, ge=0)
+    completed_cases: int = Field(default=0, ge=0)
+    failed_cases: int = Field(default=0, ge=0)
+    metrics: dict[str, float] = Field(default_factory=dict)
+    created_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class EvalCaseDiffItem(BaseModel):
+    """Per-case diff comparing base_run vs. target_run execution, scores, and answer."""
+
+    case_id: str
+    question: str
+    expected_answer: str
+    change_status: EvalCaseDiffStatus
+    change_reason: str = ""
+    base_status: EvalCaseStatus | None = None
+    target_status: EvalCaseStatus | None = None
+    base_answer: str | None = None
+    target_answer: str | None = None
+    base_error: str | None = None
+    target_error: str | None = None
+    base_scores: dict[str, float] = Field(default_factory=dict)
+    target_scores: dict[str, float] = Field(default_factory=dict)
+    score_deltas: dict[str, float] = Field(default_factory=dict)
+    net_score_delta: float | None = None
+    improved_metrics: list[str] = Field(default_factory=list)
+    regressed_metrics: list[str] = Field(default_factory=list)
+    base_latency_ms: float | None = Field(default=None, ge=0.0)
+    target_latency_ms: float | None = Field(default=None, ge=0.0)
+    latency_delta_ms: float | None = None
+    base_tokens: int | None = Field(default=None, ge=0)
+    target_tokens: int | None = Field(default=None, ge=0)
+    tokens_delta: int | None = None
+    base_cost_usd: float | None = Field(default=None, ge=0.0)
+    target_cost_usd: float | None = Field(default=None, ge=0.0)
+    cost_delta_usd: float | None = None
+    base_cited_indices: list[int] = Field(default_factory=list)
+    target_cited_indices: list[int] = Field(default_factory=list)
+    base_retrieved_chunk_ids: list[str] = Field(default_factory=list)
+    target_retrieved_chunk_ids: list[str] = Field(default_factory=list)
+    base_judge: EvalCaseJudgeResult | None = None
+    target_judge: EvalCaseJudgeResult | None = None
+    base_retrieval: EvalCaseRetrievalResult | None = None
+    target_retrieval: EvalCaseRetrievalResult | None = None
+
+
+class EvalRunDiffCounts(BaseModel):
+    """Aggregate case-level diff breakdown between two evaluation runs."""
+
+    total_cases: int = Field(default=0, ge=0)
+    matched_cases: int = Field(default=0, ge=0)
+    improved_cases: int = Field(default=0, ge=0)
+    regressed_cases: int = Field(default=0, ge=0)
+    mixed_cases: int = Field(default=0, ge=0)
+    unchanged_cases: int = Field(default=0, ge=0)
+    added_cases: int = Field(default=0, ge=0)
+    removed_cases: int = Field(default=0, ge=0)
+
+
+class EvalRunDiffResponse(BaseModel):
+    """Run-to-run diff response highlighting improved, regressed, and changed test cases."""
+
+    base_run: EvalRunDiffSummaryMeta
+    target_run: EvalRunDiffSummaryMeta
+    primary_metric: str | None = None
+    available_metrics: list[str] = Field(default_factory=list)
+    metric_deltas: dict[str, float] = Field(default_factory=dict)
+    improved_metrics: list[str] = Field(default_factory=list)
+    regressed_metrics: list[str] = Field(default_factory=list)
+    counts: EvalRunDiffCounts = Field(default_factory=EvalRunDiffCounts)
+    cases: list[EvalCaseDiffItem] = Field(default_factory=list)

@@ -82,5 +82,10 @@ describe("HomePage", () => {
     await waitFor(() => {
       expect(screen.getByTestId("model-comparison-matrix")).toBeInTheDocument();
     });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Run Diff" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("run-diff-view")).toBeInTheDocument();
+    });
   });
 });

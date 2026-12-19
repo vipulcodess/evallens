@@ -7,6 +7,7 @@ import {
   executeModelBenchmark,
   fetchAuthMe,
   fetchEvalCaseHistory,
+  fetchEvalRunDiff,
   fetchEvalRunHistory,
   fetchModelComparison,
   getDocument,
@@ -478,5 +479,78 @@ describe("authenticated API client helpers", () => {
     );
     expect(bench.models).toEqual(["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet"]);
     expect(fetchSpy.mock.calls[1]?.[0]).toBe("http://api.test/api/eval-runs/compare/execute");
+  });
+
+  it("fetches run-to-run diff with optional metric and change filters", async () => {
+    const sampleDiff = {
+      base_run: {
+        run_id: "run_1",
+        name: "Baseline",
+        corpus_id: "default",
+        dataset_id: "ds_1",
+        model: "openai/gpt-4o-mini",
+        provider: "openrouter",
+        status: "completed",
+        total_cases: 2,
+        completed_cases: 2,
+        failed_cases: 0,
+        metrics: { avg_faithfulness: 0.9 },
+        created_at: "2026-12-18T09:00:00Z",
+        started_at: null,
+        completed_at: "2026-12-18T09:01:00Z",
+      },
+      target_run: {
+        run_id: "run_2",
+        name: "Candidate",
+        corpus_id: "default",
+        dataset_id: "ds_1",
+        model: "openai/gpt-4o-mini",
+        provider: "openrouter",
+        status: "completed",
+        total_cases: 2,
+        completed_cases: 2,
+        failed_cases: 0,
+        metrics: { avg_faithfulness: 0.7 },
+        created_at: "2026-12-18T10:00:00Z",
+        started_at: null,
+        completed_at: "2026-12-18T10:01:00Z",
+      },
+      primary_metric: "faithfulness",
+      available_metrics: ["faithfulness"],
+      metric_deltas: { avg_faithfulness: -0.2 },
+      improved_metrics: [],
+      regressed_metrics: ["avg_faithfulness"],
+      counts: {
+        total_cases: 2,
+        matched_cases: 2,
+        improved_cases: 0,
+        regressed_cases: 1,
+        mixed_cases: 0,
+        unchanged_cases: 1,
+        added_cases: 0,
+        removed_cases: 0,
+      },
+      cases: [],
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify(sampleDiff), { status: 200 }));
+
+    const result = await fetchEvalRunDiff(
+      {
+        baseRunId: "run_1",
+        targetRunId: "run_2",
+        primaryMetric: "faithfulness",
+        changeFilter: "regressed",
+      },
+      "jwt_1",
+      "http://api.test"
+    );
+
+    expect(result.counts.regressed_cases).toBe(1);
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(
+      "http://api.test/api/eval-runs/diff?base_run_id=run_1&target_run_id=run_2&primary_metric=faithfulness&change_filter=regressed"
+    );
   });
 });
