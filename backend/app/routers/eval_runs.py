@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from app.config import Settings, get_settings
 from app.models.auth import AuthContext
 from app.models.eval_run import (
+    BenchmarkReportFormat,
     ComparisonAggregation,
     ComparisonSortBy,
     EvalCaseDiffStatus,
@@ -29,6 +30,11 @@ from app.models.eval_run import (
 from app.routers.eval_datasets import get_eval_dataset_store
 from app.routers.search import get_hybrid_search_service
 from app.services.auth import require_auth
+from app.services.benchmark_report import (
+    export_comparison_report,
+    export_eval_run_report,
+    export_run_diff_report,
+)
 from app.services.eval_judge import EvalJudge, build_eval_judge
 from app.services.eval_runner import (
     EvalDatasetEmptyError,
@@ -192,6 +198,21 @@ def _split_csv_params(values: list[str] | None) -> list[str] | None:
     return parsed or None
 
 
+def _report_response(
+    content: str,
+    media_type: str,
+    filename: str,
+    *,
+    download: bool,
+) -> Response:
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
+    )
+
+
 @router.get("/compare", response_model=ModelComparisonMatrixResponse)
 def compare_eval_models(
     auth: Annotated[AuthContext, Depends(require_auth)],
@@ -218,6 +239,44 @@ def compare_eval_models(
         aggregation=aggregation,
         sort_by=sort_by,
     )
+
+
+@router.get("/compare/report")
+def export_model_comparison_report(
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+    report_format: Annotated[
+        BenchmarkReportFormat, Query(alias="format")
+    ] = BenchmarkReportFormat.MARKDOWN,
+    dataset_id: Annotated[str | None, Query()] = None,
+    corpus_id: Annotated[str | None, Query()] = None,
+    models: Annotated[list[str] | None, Query()] = None,
+    run_ids: Annotated[list[str] | None, Query()] = None,
+    aggregation: Annotated[ComparisonAggregation, Query()] = ComparisonAggregation.LATEST,
+    sort_by: Annotated[ComparisonSortBy, Query()] = ComparisonSortBy.ACCURACY,
+    title: Annotated[str | None, Query(max_length=160)] = None,
+    include_cases: Annotated[bool, Query()] = False,
+    download: Annotated[bool, Query()] = False,
+) -> Response:
+    """Export the OpenRouter model comparison benchmark report as Markdown or JSON."""
+    scoped_runs = store.list_runs(
+        scope_key=auth.scope_key,
+        corpus_id=corpus_id,
+        dataset_id=dataset_id,
+    )
+    content, media_type, filename = export_comparison_report(
+        scoped_runs,
+        fmt=report_format,
+        dataset_id=dataset_id,
+        corpus_id=corpus_id,
+        models=_split_csv_params(models),
+        run_ids=_split_csv_params(run_ids),
+        aggregation=aggregation,
+        sort_by=sort_by,
+        title=title,
+        include_cases=include_cases,
+    )
+    return _report_response(content, media_type, filename, download=download)
 
 
 @router.post(
@@ -432,6 +491,44 @@ def diff_eval_runs(
     )
 
 
+@router.get("/diff/report")
+def export_eval_run_diff_report(
+    base_run_id: Annotated[str, Query(min_length=1)],
+    target_run_id: Annotated[str, Query(min_length=1)],
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+    report_format: Annotated[
+        BenchmarkReportFormat, Query(alias="format")
+    ] = BenchmarkReportFormat.MARKDOWN,
+    primary_metric: Annotated[str | None, Query()] = None,
+    change_filter: Annotated[EvalCaseDiffStatus | None, Query()] = None,
+    title: Annotated[str | None, Query(max_length=160)] = None,
+    download: Annotated[bool, Query()] = False,
+) -> Response:
+    """Export a run-to-run regression diff report as Markdown or JSON."""
+    base_run = store.get(base_run_id.strip(), scope_key=auth.scope_key)
+    if base_run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Base eval run '{base_run_id}' not found.",
+        )
+    target_run = store.get(target_run_id.strip(), scope_key=auth.scope_key)
+    if target_run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Target eval run '{target_run_id}' not found.",
+        )
+    content, media_type, filename = export_run_diff_report(
+        base_run,
+        target_run,
+        fmt=report_format,
+        primary_metric=primary_metric,
+        change_filter=change_filter,
+        title=title,
+    )
+    return _report_response(content, media_type, filename, download=download)
+
+
 @router.get("/{run_id}", response_model=EvalRunRecord)
 def get_eval_run(
     run_id: str,
@@ -462,6 +559,34 @@ def get_eval_run_results(
             detail=f"Eval run '{run_id}' not found.",
         )
     return record.case_results
+
+
+@router.get("/{run_id}/report")
+def export_single_eval_run_report(
+    run_id: str,
+    auth: Annotated[AuthContext, Depends(require_auth)],
+    store: Annotated[EvalRunStore, Depends(get_eval_run_store)],
+    report_format: Annotated[
+        BenchmarkReportFormat, Query(alias="format")
+    ] = BenchmarkReportFormat.MARKDOWN,
+    include_cases: Annotated[bool, Query()] = True,
+    title: Annotated[str | None, Query(max_length=160)] = None,
+    download: Annotated[bool, Query()] = False,
+) -> Response:
+    """Export a single scoped evaluation run benchmark report as Markdown or JSON."""
+    record = store.get(run_id, scope_key=auth.scope_key)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Eval run '{run_id}' not found.",
+        )
+    content, media_type, filename = export_eval_run_report(
+        record,
+        fmt=report_format,
+        title=title,
+        include_cases=include_cases,
+    )
+    return _report_response(content, media_type, filename, download=download)
 
 
 @router.delete("/{run_id}", status_code=status.HTTP_204_NO_CONTENT)

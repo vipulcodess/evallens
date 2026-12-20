@@ -3,15 +3,18 @@
 import { useAuth } from "@clerk/nextjs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  type BenchmarkReportFormat,
   type EvalCaseDiffItem,
   type EvalCaseDiffStatus,
   type EvalDatasetSummary,
   type EvalRunDiffResponse,
   type EvalRunRecord,
+  exportEvalRunDiffReport,
   fetchEvalRunDiff,
   listEvalDatasets,
   listEvalRuns,
 } from "@/lib/api";
+import { triggerFileDownload } from "@/lib/download";
 
 type DiffFilterOption = "all" | EvalCaseDiffStatus;
 
@@ -421,6 +424,8 @@ export function RunDiffView() {
   const [isLoadingDiff, setIsLoadingDiff] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState<number>(0);
+  const [exportingFormat, setExportingFormat] = useState<BenchmarkReportFormat | null>(null);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
 
   useEffect(() => {
     getTokenRef.current = getToken;
@@ -600,6 +605,36 @@ export function RunDiffView() {
     setExpandedCaseIds(next);
   };
 
+  const handleExportDiffReport = async (format: BenchmarkReportFormat) => {
+    if (!diff || !effectiveBaseRunId || !effectiveTargetRunId) {
+      return;
+    }
+    setExportingFormat(format);
+    setErrorMessage(null);
+    setExportStatus(null);
+    try {
+      const token = isSignedIn ? ((await getTokenRef.current()) ?? null) : null;
+      const exported = await exportEvalRunDiffReport(
+        {
+          baseRunId: effectiveBaseRunId,
+          targetRunId: effectiveTargetRunId,
+          primaryMetric: primaryMetric || undefined,
+          changeFilter: changeFilter === "all" ? undefined : changeFilter,
+          format,
+        },
+        token
+      );
+      triggerFileDownload(exported.content, exported.filename, exported.contentType);
+      setExportStatus(`Exported ${exported.filename}`);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to export run diff report."
+      );
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
   return (
     <section
       data-testid="run-diff-view"
@@ -659,8 +694,35 @@ export function RunDiffView() {
           >
             {isLoadingRuns || isLoadingDiff ? "Loading..." : "Refresh"}
           </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportDiffReport("markdown")}
+            disabled={!diff || exportingFormat !== null}
+            className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exportingFormat === "markdown" ? "Exporting..." : "Export Markdown"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportDiffReport("json")}
+            disabled={!diff || exportingFormat !== null}
+            className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exportingFormat === "json" ? "Exporting..." : "Export JSON"}
+          </button>
         </div>
       </div>
+
+      {exportStatus && (
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200"
+        >
+          {exportStatus}
+        </div>
+      )}
 
       {errorMessage && (
         <div

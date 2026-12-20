@@ -783,6 +783,166 @@ export async function fetchModelComparison(
   );
 }
 
+export type BenchmarkReportFormat = "markdown" | "json";
+
+export interface BenchmarkReportExport {
+  content: string;
+  filename: string;
+  contentType: string;
+}
+
+export interface ModelComparisonExportParams extends ModelComparisonParams {
+  format?: BenchmarkReportFormat;
+  title?: string;
+  includeCases?: boolean;
+}
+
+export interface EvalRunReportParams {
+  format?: BenchmarkReportFormat;
+  title?: string;
+  includeCases?: boolean;
+}
+
+export interface EvalRunDiffExportParams extends EvalRunDiffParams {
+  format?: BenchmarkReportFormat;
+  title?: string;
+}
+
+function parseDownloadFilename(
+  contentDisposition: string | null,
+  fallbackFilename: string
+): string {
+  if (!contentDisposition) {
+    return fallbackFilename;
+  }
+  const quotedMatch = contentDisposition.match(/filename="([^"]+)"/i);
+  if (quotedMatch?.[1]) {
+    return quotedMatch[1];
+  }
+  const bareMatch = contentDisposition.match(/filename=([^;\s]+)/i);
+  if (bareMatch?.[1]) {
+    return bareMatch[1];
+  }
+  return fallbackFilename;
+}
+
+async function authenticatedReportFetch(
+  path: string,
+  token: string | null | undefined,
+  format: BenchmarkReportFormat,
+  fallbackFilename: string,
+  baseUrl: string = getApiBaseUrl()
+): Promise<BenchmarkReportExport> {
+  const accept =
+    format === "json" ? "application/json" : "text/markdown, text/plain;q=0.9";
+  const headers = buildHeaders(token, undefined, accept);
+  const response = await fetch(`${baseUrl}${path}`, {
+    method: "GET",
+    headers,
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error(await extractErrorDetail(response));
+  }
+
+  const content = await response.text();
+  const contentType =
+    response.headers.get("Content-Type") ??
+    (format === "json" ? "application/json" : "text/markdown; charset=utf-8");
+  const filename = parseDownloadFilename(
+    response.headers.get("Content-Disposition"),
+    fallbackFilename
+  );
+  return { content, filename, contentType };
+}
+
+export async function exportModelComparisonReport(
+  params: ModelComparisonExportParams = {},
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<BenchmarkReportExport> {
+  const format: BenchmarkReportFormat = params.format ?? "markdown";
+  const search = new URLSearchParams();
+  search.set("format", format);
+  search.set("download", "true");
+  if (params.datasetId) search.set("dataset_id", params.datasetId);
+  if (params.corpusId) search.set("corpus_id", params.corpusId);
+  if (params.models && params.models.length > 0) {
+    for (const model of params.models) {
+      search.append("models", model);
+    }
+  }
+  if (params.runIds && params.runIds.length > 0) {
+    for (const runId of params.runIds) {
+      search.append("run_ids", runId);
+    }
+  }
+  if (params.aggregation) search.set("aggregation", params.aggregation);
+  if (params.sortBy) search.set("sort_by", params.sortBy);
+  if (params.title) search.set("title", params.title);
+  if (params.includeCases) search.set("include_cases", "true");
+
+  const ext = format === "json" ? "json" : "md";
+  return authenticatedReportFetch(
+    `/api/eval-runs/compare/report?${search.toString()}`,
+    token,
+    format,
+    `evallens-model-comparison-report.${ext}`,
+    baseUrl
+  );
+}
+
+export async function exportEvalRunReport(
+  runId: string,
+  params: EvalRunReportParams = {},
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<BenchmarkReportExport> {
+  const format: BenchmarkReportFormat = params.format ?? "markdown";
+  const search = new URLSearchParams();
+  search.set("format", format);
+  search.set("download", "true");
+  if (params.title) search.set("title", params.title);
+  if (params.includeCases !== undefined) {
+    search.set("include_cases", params.includeCases ? "true" : "false");
+  }
+
+  const ext = format === "json" ? "json" : "md";
+  return authenticatedReportFetch(
+    `/api/eval-runs/${encodeURIComponent(runId)}/report?${search.toString()}`,
+    token,
+    format,
+    `evallens-run-report.${ext}`,
+    baseUrl
+  );
+}
+
+export async function exportEvalRunDiffReport(
+  params: EvalRunDiffExportParams,
+  token: string | null = null,
+  baseUrl: string = getApiBaseUrl()
+): Promise<BenchmarkReportExport> {
+  const format: BenchmarkReportFormat = params.format ?? "markdown";
+  const search = new URLSearchParams();
+  search.set("base_run_id", params.baseRunId);
+  search.set("target_run_id", params.targetRunId);
+  search.set("format", format);
+  search.set("download", "true");
+  if (params.primaryMetric) search.set("primary_metric", params.primaryMetric);
+  if (params.changeFilter) search.set("change_filter", params.changeFilter);
+  if (params.title) search.set("title", params.title);
+
+  const ext = format === "json" ? "json" : "md";
+  return authenticatedReportFetch(
+    `/api/eval-runs/diff/report?${search.toString()}`,
+    token,
+    format,
+    `evallens-run-diff-report.${ext}`,
+    baseUrl
+  );
+}
+
 export async function executeModelBenchmark(
   payload: ModelBenchmarkExecutePayload,
   token: string | null = null,

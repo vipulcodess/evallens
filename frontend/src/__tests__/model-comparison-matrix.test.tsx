@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelComparisonMatrix } from "@/components/ModelComparisonMatrix";
+import * as downloadUtils from "@/lib/download";
 
 vi.mock("@clerk/nextjs", () => ({
   useAuth: () => ({
@@ -237,5 +238,68 @@ describe("ModelComparisonMatrix", () => {
         "google/gemini-2.5-flash",
       ]);
     });
+  });
+
+  it("exports Markdown and JSON benchmark reports from the comparison matrix", async () => {
+    const downloadSpy = vi
+      .spyOn(downloadUtils, "triggerFileDownload")
+      .mockImplementation(() => {});
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("/api/eval-runs/compare/report")) {
+          const isJson = url.includes("format=json");
+          return new Response(
+            isJson ? JSON.stringify({ report_type: "model_comparison" }) : "# Benchmark Report\n",
+            {
+              status: 200,
+              headers: {
+                "Content-Type": isJson
+                  ? "application/json; charset=utf-8"
+                  : "text/markdown; charset=utf-8",
+                "Content-Disposition": isJson
+                  ? 'attachment; filename="evallens-model-comparison-report.json"'
+                  : 'attachment; filename="evallens-model-comparison-report.md"',
+              },
+            }
+          );
+        }
+        if (url.includes("/api/eval-runs/compare")) {
+          return new Response(JSON.stringify(SAMPLE_MATRIX), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      });
+
+    render(<ModelComparisonMatrix />);
+
+    await waitFor(() => {
+      expect(screen.getByText("94.0%")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Export Markdown" }));
+    await waitFor(() => {
+      expect(downloadSpy).toHaveBeenCalledWith(
+        "# Benchmark Report\n",
+        "evallens-model-comparison-report.md",
+        "text/markdown; charset=utf-8"
+      );
+    });
+    expect(screen.getByText("Exported evallens-model-comparison-report.md")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Export JSON" }));
+    await waitFor(() => {
+      expect(downloadSpy).toHaveBeenCalledWith(
+        JSON.stringify({ report_type: "model_comparison" }),
+        "evallens-model-comparison-report.json",
+        "application/json; charset=utf-8"
+      );
+    });
+    expect(
+      fetchSpy.mock.calls.some((call) =>
+        String(call[0]).includes("/api/eval-runs/compare/report?format=json")
+      )
+    ).toBe(true);
   });
 });

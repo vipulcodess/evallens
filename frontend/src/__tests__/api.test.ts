@@ -5,6 +5,9 @@ import {
   deleteDocument,
   deleteEvalDataset,
   executeModelBenchmark,
+  exportEvalRunDiffReport,
+  exportEvalRunReport,
+  exportModelComparisonReport,
   fetchAuthMe,
   fetchEvalCaseHistory,
   fetchEvalRunDiff,
@@ -551,6 +554,79 @@ describe("authenticated API client helpers", () => {
     expect(result.counts.regressed_cases).toBe(1);
     expect(fetchSpy.mock.calls[0]?.[0]).toBe(
       "http://api.test/api/eval-runs/diff?base_run_id=run_1&target_run_id=run_2&primary_metric=faithfulness&change_filter=regressed"
+    );
+  });
+
+  it("exports Markdown and JSON benchmark reports for comparison, single run, and run diff", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response("# EvalLens Model Benchmark Report\n", {
+          status: 200,
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "Content-Disposition":
+              'attachment; filename="evallens-model-comparison-report-ds_1.md"',
+          },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ report_type: "eval_run", run: { run_id: "run_1" } }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="evallens-run-report-run_1.json"',
+          },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response("# EvalLens Run Diff Report\n", {
+          status: 200,
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "Content-Disposition":
+              'attachment; filename="evallens-run-diff-report-run_1-vs-run_2.md"',
+          },
+        })
+      );
+
+    const cmpExport = await exportModelComparisonReport(
+      { datasetId: "ds_1", format: "markdown", includeCases: true },
+      "jwt_1",
+      "http://api.test"
+    );
+    expect(cmpExport.filename).toBe("evallens-model-comparison-report-ds_1.md");
+    expect(cmpExport.content).toContain("# EvalLens Model Benchmark Report");
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(
+      "http://api.test/api/eval-runs/compare/report?format=markdown&download=true&dataset_id=ds_1&include_cases=true"
+    );
+
+    const runExport = await exportEvalRunReport(
+      "run_1",
+      { format: "json", includeCases: false },
+      "jwt_1",
+      "http://api.test"
+    );
+    expect(runExport.filename).toBe("evallens-run-report-run_1.json");
+    expect(JSON.parse(runExport.content).report_type).toBe("eval_run");
+    expect(fetchSpy.mock.calls[1]?.[0]).toBe(
+      "http://api.test/api/eval-runs/run_1/report?format=json&download=true&include_cases=false"
+    );
+
+    const diffExport = await exportEvalRunDiffReport(
+      {
+        baseRunId: "run_1",
+        targetRunId: "run_2",
+        primaryMetric: "faithfulness",
+        changeFilter: "regressed",
+        format: "markdown",
+      },
+      "jwt_1",
+      "http://api.test"
+    );
+    expect(diffExport.filename).toBe("evallens-run-diff-report-run_1-vs-run_2.md");
+    expect(fetchSpy.mock.calls[2]?.[0]).toBe(
+      "http://api.test/api/eval-runs/diff/report?base_run_id=run_1&target_run_id=run_2&format=markdown&download=true&primary_metric=faithfulness&change_filter=regressed"
     );
   });
 });

@@ -557,3 +557,78 @@ class EvalRunDiffResponse(BaseModel):
     regressed_metrics: list[str] = Field(default_factory=list)
     counts: EvalRunDiffCounts = Field(default_factory=EvalRunDiffCounts)
     cases: list[EvalCaseDiffItem] = Field(default_factory=list)
+
+
+class BenchmarkReportFormat(StrEnum):
+    """Supported export formats for benchmark reports."""
+
+    MARKDOWN = "markdown"
+    JSON = "json"
+
+
+class BenchmarkReportType(StrEnum):
+    """Kind of benchmark report payload."""
+
+    MODEL_COMPARISON = "model_comparison"
+    EVAL_RUN = "eval_run"
+    RUN_DIFF = "run_diff"
+
+
+class BenchmarkReportRunSummary(BaseModel):
+    """Compact run metadata included in exported JSON benchmark reports."""
+
+    run_id: str
+    name: str
+    model: str
+    provider: str | None = None
+    corpus_id: str
+    dataset_id: str | None = None
+    status: EvalRunStatus
+    total_cases: int = Field(default=0, ge=0)
+    completed_cases: int = Field(default=0, ge=0)
+    failed_cases: int = Field(default=0, ge=0)
+    metrics: dict[str, float] = Field(default_factory=dict)
+    created_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class ModelComparisonReportPayload(BaseModel):
+    """Structured JSON benchmark report for side-by-side OpenRouter model comparisons."""
+
+    schema_version: str = "1.0"
+    report_type: BenchmarkReportType = BenchmarkReportType.MODEL_COMPARISON
+    title: str
+    generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    dataset_id: str | None = None
+    corpus_id: str | None = None
+    aggregation: ComparisonAggregation = ComparisonAggregation.LATEST
+    sort_by: ComparisonSortBy = ComparisonSortBy.ACCURACY
+    summary: ModelComparisonSummary = Field(default_factory=ModelComparisonSummary)
+    models: list[ModelComparisonRow] = Field(default_factory=list)
+    runs: list[BenchmarkReportRunSummary] = Field(default_factory=list)
+    cases_by_run: dict[str, list[EvalCaseResult]] | None = None
+
+
+class EvalRunReportPayload(BaseModel):
+    """Structured JSON benchmark report for a single evaluation run."""
+
+    schema_version: str = "1.0"
+    report_type: BenchmarkReportType = BenchmarkReportType.EVAL_RUN
+    title: str
+    generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    run: BenchmarkReportRunSummary
+    config: EvalRunConfig
+    metrics: dict[str, float] = Field(default_factory=dict)
+    case_results: list[EvalCaseResult] = Field(default_factory=list)
+
+
+class EvalRunDiffReportPayload(BaseModel):
+    """Structured JSON benchmark report for a run-to-run regression diff."""
+
+    schema_version: str = "1.0"
+    report_type: BenchmarkReportType = BenchmarkReportType.RUN_DIFF
+    title: str
+    generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    change_filter: EvalCaseDiffStatus | None = None
+    diff: EvalRunDiffResponse

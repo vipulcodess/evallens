@@ -3,6 +3,7 @@
 import { useAuth } from "@clerk/nextjs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  type BenchmarkReportFormat,
   type ComparisonAggregation,
   type ComparisonSortBy,
   type CorpusSummary,
@@ -12,11 +13,13 @@ import {
   type ModelComparisonRow,
   type OpenRouterModelCatalogEntry,
   executeModelBenchmark,
+  exportModelComparisonReport,
   fetchModelComparison,
   getEvalRun,
   listCorpora,
   listEvalDatasets,
 } from "@/lib/api";
+import { triggerFileDownload } from "@/lib/download";
 
 const DEFAULT_FALLBACK_MODELS: OpenRouterModelCatalogEntry[] = [
   {
@@ -339,6 +342,8 @@ export function ModelComparisonMatrix() {
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
   const [activeRuns, setActiveRuns] = useState<EvalRunRecord[]>([]);
   const [benchmarkDatasetId, setBenchmarkDatasetId] = useState<string>("");
+  const [exportingFormat, setExportingFormat] = useState<BenchmarkReportFormat | null>(null);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
 
   useEffect(() => {
     getTokenRef.current = getToken;
@@ -512,6 +517,37 @@ export function ModelComparisonMatrix() {
   const rows = matrix?.models ?? [];
   const summary = matrix?.summary;
 
+  const handleExportReport = async (format: BenchmarkReportFormat) => {
+    if (rows.length === 0) {
+      return;
+    }
+    setExportingFormat(format);
+    setErrorMessage(null);
+    setExportStatus(null);
+    try {
+      const token = await resolveToken();
+      const exported = await exportModelComparisonReport(
+        {
+          datasetId: selectedDatasetId || undefined,
+          corpusId: selectedCorpusId || undefined,
+          aggregation,
+          sortBy,
+          format,
+          includeCases: true,
+        },
+        token
+      );
+      triggerFileDownload(exported.content, exported.filename, exported.contentType);
+      setExportStatus(`Exported ${exported.filename}`);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to export benchmark report."
+      );
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
   const findRow = (modelId: string | null | undefined) =>
     modelId ? rows.find((r) => r.model === modelId) : undefined;
 
@@ -609,8 +645,35 @@ export function ModelComparisonMatrix() {
           >
             {isLoading ? "Refreshing..." : "Refresh"}
           </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportReport("markdown")}
+            disabled={rows.length === 0 || exportingFormat !== null}
+            className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exportingFormat === "markdown" ? "Exporting..." : "Export Markdown"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportReport("json")}
+            disabled={rows.length === 0 || exportingFormat !== null}
+            className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exportingFormat === "json" ? "Exporting..." : "Export JSON"}
+          </button>
         </div>
       </div>
+
+      {exportStatus && (
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200"
+        >
+          {exportStatus}
+        </div>
+      )}
 
       {errorMessage && (
         <div

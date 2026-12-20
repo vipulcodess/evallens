@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RunDiffView } from "@/components/RunDiffView";
+import * as downloadUtils from "@/lib/download";
 
 vi.mock("@clerk/nextjs", () => ({
   useAuth: () => ({
@@ -289,6 +290,67 @@ describe("RunDiffView", () => {
           )
         )
       ).toBe(true);
+    });
+  });
+
+  it("exports Markdown and JSON run-diff reports with active filters", async () => {
+    const downloadSpy = vi
+      .spyOn(downloadUtils, "triggerFileDownload")
+      .mockImplementation(() => {});
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/eval-runs/diff/report")) {
+        const isJson = url.includes("format=json");
+        return new Response(
+          isJson ? JSON.stringify({ report_type: "run_diff" }) : "# Diff Report\n",
+          {
+            status: 200,
+            headers: {
+              "Content-Type": isJson
+                ? "application/json; charset=utf-8"
+                : "text/markdown; charset=utf-8",
+              "Content-Disposition": isJson
+                ? 'attachment; filename="evallens-run-diff-report.json"'
+                : 'attachment; filename="evallens-run-diff-report.md"',
+            },
+          }
+        );
+      }
+      if (url.includes("/api/eval-runs/diff")) {
+        return new Response(JSON.stringify(SAMPLE_DIFF), { status: 200 });
+      }
+      if (url.includes("/api/eval-runs")) {
+        return new Response(JSON.stringify(SAMPLE_RUNS), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<RunDiffView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("case-diff-card-case_regressed")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Regressed (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Export Markdown" }));
+
+    await waitFor(() => {
+      expect(downloadSpy).toHaveBeenCalledWith(
+        "# Diff Report\n",
+        "evallens-run-diff-report.md",
+        "text/markdown; charset=utf-8"
+      );
+    });
+    expect(screen.getByText("Exported evallens-run-diff-report.md")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Export JSON" }));
+    await waitFor(() => {
+      expect(downloadSpy).toHaveBeenCalledWith(
+        JSON.stringify({ report_type: "run_diff" }),
+        "evallens-run-diff-report.json",
+        "application/json; charset=utf-8"
+      );
     });
   });
 });
