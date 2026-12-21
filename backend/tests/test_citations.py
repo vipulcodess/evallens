@@ -1,7 +1,7 @@
 """Unit tests for prompt construction and inline [1], [2] citation extraction."""
 
 from app.models.query import CitationSource
-from app.services.citations import build_citation_prompt, extract_citations
+from app.services.citations import build_citation_prompt, extract_citations, format_context_block
 
 
 def _sample_sources() -> list[CitationSource]:
@@ -77,3 +77,70 @@ def test_extract_citations_maps_valid_and_invalid_inline_references() -> None:
     assert spans[2].citation_index == 1
     assert spans[3].citation_index == 2
     assert answer[spans[2].start_char : spans[2].end_char] == "[1, 2]"
+
+
+def test_extract_citations_repeated_boundary_mixed_and_non_citation_brackets() -> None:
+    """Citation parser deduplicates order, handles mixed groups, and ignores non-citations."""
+    sources = _sample_sources()
+    answer = (
+        "[1] starts the answer. "
+        "Repeated [1] keeps distinct offsets while [2, 99, 1] mixes valid/invalid. "
+        "Non-citations [a], [1.5], [], [note 1], [1a], [ 1 ], and "
+        "[docs](https://example.com) stay ignored. "
+        "Duplicates [99] and adjacent [2][1]"
+    )
+
+    spans, cited_indices, invalid_indices = extract_citations(answer, sources)
+
+    # First-seen order preserved and deduplicated for both valid and invalid indices
+    assert cited_indices == [1, 2]
+    assert invalid_indices == [99]
+
+    # Spans: [1] at 0, [1] repeated, [2, 99, 1] produces two valid spans (2 and 1), [2], [1]
+    assert [(s.citation_index, s.marker) for s in spans] == [
+        (1, "[1]"),
+        (1, "[1]"),
+        (2, "[2, 99, 1]"),
+        (1, "[2, 99, 1]"),
+        (2, "[2]"),
+        (1, "[1]"),
+    ]
+    assert spans[0].start_char == 0
+    assert spans[0].end_char == 3
+    assert spans[-1].end_char == len(answer)
+    assert spans[1].start_char != spans[0].start_char
+    for span in spans:
+        assert answer[span.start_char : span.end_char] == span.marker
+
+
+def test_extract_citations_empty_answer_or_empty_sources() -> None:
+    """Empty answers yield empty results and answers with no sources mark all indices invalid."""
+    sources = _sample_sources()
+    assert extract_citations("", sources) == ([], [], [])
+    assert extract_citations("Plain text without brackets.", sources) == ([], [], [])
+
+    spans, cited, invalid = extract_citations("Claim [1] and [2].", [])
+    assert spans == []
+    assert cited == []
+    assert invalid == [1, 2]
+
+
+def test_format_context_block_omits_optional_metadata_when_absent() -> None:
+    """format_context_block omits section/page tags when None and strips chunk content."""
+    minimal_source = CitationSource(
+        citation_index=1,
+        chunk_id="c-min",
+        document_id="doc-min",
+        filename="plain.txt",
+        content="   Trimmed body content.   \n",
+        char_start=0,
+        char_end=21,
+        page_number=None,
+        section_heading=None,
+        rrf_score=0.02,
+    )
+
+    block = format_context_block([minimal_source])
+    assert block == "[1] (file=plain.txt, chunk_id=c-min)\nTrimmed body content."
+    assert "section=" not in block
+    assert "page=" not in block

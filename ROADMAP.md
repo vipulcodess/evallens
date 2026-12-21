@@ -20,6 +20,6 @@
 - [x] **Day 29:** Build side-by-side OpenRouter model comparison matrix (accuracy vs. p95 latency vs. cost per 1k queries).
 - [x] **Day 30:** Add run-to-run diff view highlighting improved and regressed test cases.
 - [x] **Day 31:** Add exportable Markdown/JSON benchmark reports.
-- [ ] **Day 32:** Write comprehensive tests for chunking, RRF fusion, citation parsing, and eval scoring.
+- [x] **Day 32:** Write comprehensive tests for chunking, RRF fusion, citation parsing, and eval scoring.
 - [ ] **Day 33:** Add Docker / Cloudflare deployment configuration and verify production build.
 - [ ] **Day 34:** Polish `README.md` with architecture diagram, sample benchmark table, and setup instructions.

@@ -45,6 +45,46 @@ describe("parseCitationSegments", () => {
   it("returns an empty array for empty text", () => {
     expect(parseCitationSegments("", [makeSource(1)])).toEqual([]);
   });
+
+  it("handles boundary citations, adjacent markers, mixed validity, and unique keys", () => {
+    const sources = [makeSource(1), makeSource(2)];
+    const segments = parseCitationSegments(
+      "[1] opens [2 , 99 , 1] and [foo] [1.2] [ 1 ] [link](https://example.com) end [1][2]",
+      sources
+    );
+
+    const citations = segments.filter((segment) => segment.kind === "citation");
+    expect(
+      citations.map((item) => [item.citationIndex, item.isValid, item.label])
+    ).toEqual([
+      [1, true, "[1]"],
+      [2, true, "[2]"],
+      [99, false, "[99]"],
+      [1, true, "[1]"],
+      [1, true, "[1]"],
+      [2, true, "[2]"],
+    ]);
+
+    const keys = segments.map((segment) => segment.key);
+    expect(new Set(keys).size).toBe(keys.length);
+
+    const textOnly = segments
+      .filter((segment) => segment.kind === "text")
+      .map((segment) => segment.text)
+      .join("");
+    expect(textOnly).toContain("[foo] [1.2] [ 1 ] [link](https://example.com)");
+  });
+
+  it("returns a single text segment when no citation markers are present", () => {
+    const segments = parseCitationSegments("No citations here.", [makeSource(1)]);
+    expect(segments).toEqual([
+      {
+        kind: "text",
+        key: "text-0",
+        text: "No citations here.",
+      },
+    ]);
+  });
 });
 
 describe("splitHighlightedText", () => {
@@ -60,6 +100,25 @@ describe("splitHighlightedText", () => {
     });
   });
 
+  it("clamps out-of-bounds offsets and handles inverted spans with fallback", () => {
+    const rawText = "Alpha Beta Gamma";
+    expect(splitHighlightedText(rawText, -10, 5)).toEqual({
+      before: "",
+      match: "Alpha",
+      after: " Beta Gamma",
+    });
+    expect(splitHighlightedText(rawText, 6, 999)).toEqual({
+      before: "Alpha ",
+      match: "Beta Gamma",
+      after: "",
+    });
+    expect(splitHighlightedText(rawText, 12, 4, "Beta")).toEqual({
+      before: "Alpha ",
+      match: "Beta",
+      after: " Gamma",
+    });
+  });
+
   it("falls back to snippet search when offsets are empty or zeroed", () => {
     const rawText = "First sentence. Target citation passage here. Last sentence.";
     expect(splitHighlightedText(rawText, 0, 0, "Target citation passage here.")).toEqual({
@@ -69,8 +128,9 @@ describe("splitHighlightedText", () => {
     });
   });
 
-  it("returns null when raw text is empty or span cannot be resolved", () => {
+  it("returns null when raw text is empty, fallback is blank, or span cannot be resolved", () => {
     expect(splitHighlightedText("", 0, 10)).toBeNull();
+    expect(splitHighlightedText("Some text", 5, 5, "   ")).toBeNull();
     expect(splitHighlightedText("Some text", 5, 5, "missing")).toBeNull();
   });
 });
