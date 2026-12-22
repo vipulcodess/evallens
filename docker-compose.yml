@@ -1,0 +1,58 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "${EVALLENS_BACKEND_PORT:-8000}:8000"
+    environment:
+      EVALLENS_ENVIRONMENT: ${EVALLENS_ENVIRONMENT:-production}
+      EVALLENS_CORS_ORIGINS: ${EVALLENS_CORS_ORIGINS:-["http://localhost:3000"]}
+      EVALLENS_OPENROUTER_API_KEY: ${EVALLENS_OPENROUTER_API_KEY:-}
+      EVALLENS_EVAL_DB_PATH: /app/data/evallens.db
+      EVALLENS_AUTH_REQUIRED: ${EVALLENS_AUTH_REQUIRED:-true}
+      EVALLENS_CLERK_JWKS_URL: ${EVALLENS_CLERK_JWKS_URL:-}
+      EVALLENS_CLERK_PEM_PUBLIC_KEY: ${EVALLENS_CLERK_PEM_PUBLIC_KEY:-}
+      EVALLENS_CLERK_ISSUER: ${EVALLENS_CLERK_ISSUER:-}
+      EVALLENS_CLERK_AUTHORIZED_PARTIES: ${EVALLENS_CLERK_AUTHORIZED_PARTIES:-["http://localhost:3000"]}
+    volumes:
+      - evallens_data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:-}
+        NEXT_PUBLIC_CLERK_SIGN_IN_URL: ${NEXT_PUBLIC_CLERK_SIGN_IN_URL:-/sign-in}
+        NEXT_PUBLIC_CLERK_SIGN_UP_URL: ${NEXT_PUBLIC_CLERK_SIGN_UP_URL:-/sign-up}
+    ports:
+      - "${EVALLENS_FRONTEND_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:-}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
+      NEXT_PUBLIC_CLERK_SIGN_IN_URL: ${NEXT_PUBLIC_CLERK_SIGN_IN_URL:-/sign-in}
+      NEXT_PUBLIC_CLERK_SIGN_UP_URL: ${NEXT_PUBLIC_CLERK_SIGN_UP_URL:-/sign-up}
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  evallens_data:

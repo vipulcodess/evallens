@@ -12,7 +12,10 @@ __pycache__/
 *.egg-info/
 .env
 .env.local
+.dev.vars
+.dev.vars.local
 .wrangler/
+.open-next/
 .DS_Store
 *.tsbuildinfo
 next-env.d.ts
