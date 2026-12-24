@@ -22,4 +22,4 @@
 - [x] **Day 31:** Add exportable Markdown/JSON benchmark reports.
 - [x] **Day 32:** Write comprehensive tests for chunking, RRF fusion, citation parsing, and eval scoring.
 - [x] **Day 33:** Add Docker / Cloudflare deployment configuration and verify production build.
-- [ ] **Day 34:** Polish `README.md` with architecture diagram, sample benchmark table, and setup instructions.
+- [x] **Day 34:** Polish `README.md` with architecture diagram, sample benchmark table, and setup instructions.
